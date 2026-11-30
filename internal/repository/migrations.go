@@ -268,4 +268,22 @@ CREATE TABLE IF NOT EXISTS scan_tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_scan_tasks_status ON scan_tasks(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+	username TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL,
+	action TEXT NOT NULL,
+	target_type TEXT NOT NULL DEFAULT '',
+	target_id TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'success' CHECK(status IN ('success', 'failed')),
+	detail TEXT NOT NULL DEFAULT '',
+	ip TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_category ON audit_logs(category, action);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user_id, created_at DESC);
 `

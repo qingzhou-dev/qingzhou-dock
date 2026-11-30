@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import { DataBoard, FolderOpened, Search, User, Setting, VideoPlay, SwitchButton } from '@element-plus/icons-vue'
+import { DataBoard, FolderOpened, Search, User, Setting, VideoPlay, SwitchButton, Document } from '@element-plus/icons-vue'
 import { setToken } from './api/client'
 
 const route = useRoute()
@@ -51,9 +51,13 @@ function logout() {
             <el-icon><Setting /></el-icon>
             <span>刮削设置</span>
           </el-menu-item>
+          <el-menu-item index="/audit">
+            <el-icon><Document /></el-icon>
+            <span>操作审计</span>
+          </el-menu-item>
         </el-menu>
 
-        <div style="padding-top: 12px; border-top: 1px solid var(--el-border-color-light);">
+        <div class="aside-footer">
           <el-button style="width: 100%;" :icon="SwitchButton" @click="logout">退出登录</el-button>
         </div>
       </el-aside>

@@ -58,6 +58,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.recordAudit(r, user, "auth", "auth.setup", "user", user.ID, "success", "初始化系统管理员")
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"access_token": token,
 		"user":         user,
@@ -73,8 +74,10 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	user, err := s.store.GetUserByUsername(r.Context(), strings.TrimSpace(req.Username))
+	uname := strings.TrimSpace(req.Username)
+	user, err := s.store.GetUserByUsername(r.Context(), uname)
 	if err != nil || !user.IsActive || !auth.CheckPassword(user.PasswordHash, req.Password) {
+		s.recordAudit(r, &model.User{Username: uname}, "auth", "auth.login", "user", uname, "failed", "用户名或密码错误 / 账号已停用")
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
@@ -83,6 +86,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.recordAudit(r, user, "auth", "auth.login", "user", user.ID, "success", "登录成功")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": token,
 		"user":         user,

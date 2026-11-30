@@ -54,6 +54,7 @@ func (s *Server) handleAdminCreateMount(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "storage", "mount.create", "mount", created.ID, "success", fmt.Sprintf("name=%s, driver=%s, path=%s", created.Name, created.DriverType, created.BasePath))
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -74,6 +75,7 @@ func (s *Server) handleAdminUpdateMount(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	updated, _ := s.store.GetMount(r.Context(), id)
+	s.recordAudit(r, nil, "storage", "mount.update", "mount", id, "success", fmt.Sprintf("name=%s, driver=%s", req.Name, req.DriverType))
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -87,6 +89,7 @@ func (s *Server) handleAdminDeleteMount(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "storage", "mount.delete", "mount", id, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
@@ -116,6 +119,7 @@ func (s *Server) handleAdminCreateLibrary(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.tasks.ReloadCron()
+	s.recordAudit(r, nil, "library", "library.create", "library", created.ID, "success", fmt.Sprintf("name=%s, media_type=%s", created.Name, created.MediaType))
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -137,6 +141,7 @@ func (s *Server) handleAdminUpdateLibrary(w http.ResponseWriter, r *http.Request
 	}
 	s.tasks.ReloadCron()
 	updated, _ := s.store.GetLibrary(r.Context(), id)
+	s.recordAudit(r, nil, "library", "library.update", "library", id, "success", fmt.Sprintf("name=%s, media_type=%s", req.Name, req.MediaType))
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -151,6 +156,7 @@ func (s *Server) handleAdminDeleteLibrary(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.tasks.ReloadCron()
+	s.recordAudit(r, nil, "library", "library.delete", "library", id, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
@@ -160,7 +166,8 @@ func (s *Server) handleAdminScanLibrary(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "invalid library id")
 		return
 	}
-	if _, err := s.store.GetLibrary(r.Context(), id); err != nil {
+	lib, err := s.store.GetLibrary(r.Context(), id)
+	if err != nil {
 		writeError(w, http.StatusNotFound, "library not found")
 		return
 	}
@@ -169,6 +176,7 @@ func (s *Server) handleAdminScanLibrary(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "library", "library.scan", "library", id, "success", fmt.Sprintf("name=%s, task_id=%d", lib.Name, tk.ID))
 	writeJSON(w, http.StatusAccepted, tk)
 }
 
@@ -240,9 +248,11 @@ func (s *Server) handleAdminReidentifyItem(w http.ResponseWriter, r *http.Reques
 	}
 	updated, err := s.tasks.ReidentifyItem(r.Context(), id, req.TMDBID)
 	if err != nil {
+		s.recordAudit(r, nil, "media", "media.reidentify", "media_item", id, "failed", fmt.Sprintf("tmdb_id=%d, err=%s", req.TMDBID, err.Error()))
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "media", "media.reidentify", "media_item", id, "success", fmt.Sprintf("title=%s, tmdb_id=%d", updated.Title, req.TMDBID))
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -269,6 +279,7 @@ func (s *Server) handleAdminUpdateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item, _ := s.store.GetMediaItem(r.Context(), id)
+	s.recordAudit(r, nil, "media", "media.update", "media_item", id, "success", fmt.Sprintf("title=%s", req.Title))
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -283,6 +294,7 @@ func (s *Server) handleAdminMarkItemLocal(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "media", "media.mark_local", "media_item", id, "success", fmt.Sprintf("title=%s", updated.Title))
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -322,6 +334,7 @@ func (s *Server) handleAdminUploadItemPoster(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	updated, _ := s.store.GetMediaItem(r.Context(), id)
+	s.recordAudit(r, nil, "media", "media.upload_poster", "media_item", id, "success", fmt.Sprintf("bytes=%d", len(data)))
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -333,9 +346,11 @@ func (s *Server) handleAdminRefreshPerson(w http.ResponseWriter, r *http.Request
 	}
 	updated, err := s.tasks.RefreshPerson(r.Context(), id)
 	if err != nil {
+		s.recordAudit(r, nil, "media", "person.refresh", "person", id, "failed", err.Error())
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "media", "person.refresh", "person", id, "success", fmt.Sprintf("name=%s", updated.Name))
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -410,6 +425,7 @@ func (s *Server) handleAdminCreateRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "rbac", "role.create", "role", created.ID, "success", fmt.Sprintf("name=%s, is_admin=%v, all_libraries=%v", created.Name, created.IsAdmin, created.AllLibraries))
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -448,6 +464,7 @@ func (s *Server) handleAdminUpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, _ := s.store.GetRole(r.Context(), id)
+	s.recordAudit(r, nil, "rbac", "role.update", "role", id, "success", fmt.Sprintf("name=%s, is_admin=%v, all_libraries=%v", req.Name, req.IsAdmin, req.AllLibraries))
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -461,6 +478,7 @@ func (s *Server) handleAdminDeleteRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "rbac", "role.delete", "role", id, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
@@ -521,6 +539,7 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "rbac", "user.create", "user", u.ID, "success", fmt.Sprintf("username=%s, role_ids=%v", u.Username, req.RoleIDs))
 	writeJSON(w, http.StatusCreated, u)
 }
 
@@ -558,6 +577,7 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, _ := s.store.GetUserByID(r.Context(), id)
+	s.recordAudit(r, nil, "rbac", "user.update", "user", id, "success", fmt.Sprintf("is_active=%v, password_changed=%v, roles_updated=%v", req.IsActive, req.Password != "", updateRoles))
 	writeJSON(w, http.StatusOK, u)
 }
 
@@ -579,6 +599,7 @@ func (s *Server) handleAdminSetUserRoles(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	u, _ := s.store.GetUserByID(r.Context(), id)
+	s.recordAudit(r, nil, "rbac", "user.set_roles", "user", id, "success", fmt.Sprintf("role_ids=%v", req.RoleIDs))
 	writeJSON(w, http.StatusOK, u)
 }
 
@@ -599,6 +620,7 @@ func (s *Server) handleAdminSetUserPermissions(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "rbac", "user.set_permissions", "user", id, "success", fmt.Sprintf("library_ids=%v", req.LibraryIDs))
 	writeJSON(w, http.StatusOK, map[string]any{"user_id": id, "library_ids": req.LibraryIDs})
 }
 
@@ -646,9 +668,16 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if err := s.tasks.ReloadTMDBConfig(r.Context()); err != nil {
+		s.recordAudit(r, nil, "settings", "settings.update", "settings", "", "failed", err.Error())
 		writeError(w, http.StatusBadRequest, "invalid TMDB/proxy config: "+err.Error())
 		return
 	}
+	changedKeys := make([]string, 0, len(toSave))
+	for k := range toSave {
+		changedKeys = append(changedKeys, k)
+	}
+	sort.Strings(changedKeys)
+	s.recordAudit(r, nil, "settings", "settings.update", "settings", "", "success", "keys="+strings.Join(changedKeys, ","))
 	fresh, err := s.store.GetAllSettings(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -691,9 +720,11 @@ func maskSecret(s string) string {
 func (s *Server) handleAdminTestTMDB(w http.ResponseWriter, r *http.Request) {
 	results, err := s.tmdb.SearchMovie(r.Context(), "Inception", 2010)
 	if err != nil {
+		s.recordAudit(r, nil, "settings", "settings.test_tmdb", "tmdb", "", "failed", err.Error())
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	s.recordAudit(r, nil, "settings", "settings.test_tmdb", "tmdb", "", "success", fmt.Sprintf("results=%d", len(results)))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"results": len(results),

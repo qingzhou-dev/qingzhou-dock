@@ -6,6 +6,7 @@ import LibrariesView from './views/LibrariesView.vue'
 import MediaManagerView from './views/MediaManagerView.vue'
 import UsersView from './views/UsersView.vue'
 import SettingsView from './views/SettingsView.vue'
+import AuditLogsView from './views/AuditLogsView.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -16,6 +17,7 @@ const router = createRouter({
     { path: '/media', component: MediaManagerView },
     { path: '/users', component: UsersView },
     { path: '/settings', component: SettingsView },
+    { path: '/audit', component: AuditLogsView },
   ],
 })
 

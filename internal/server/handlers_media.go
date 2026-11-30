@@ -182,6 +182,7 @@ func (s *Server) handleIssuePlaybackToken(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.recordAudit(r, u, "stream", "stream.issue_token", "source", sourceID, "success", fmt.Sprintf("expires=%s", expiresAt.Format(time.RFC3339)))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":      plain,
 		"expires_at": expiresAt,

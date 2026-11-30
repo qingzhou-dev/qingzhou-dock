@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
@@ -211,6 +212,31 @@ func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
 	getSettings := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/settings", adminToken, nil, http.StatusOK)
 	if _, leaked := getSettings["tmdb_api_key"]; leaked {
 		t.Fatalf("GET settings must not return raw tmdb_api_key: %+v", getSettings)
+	}
+
+	// 10. Audit logs record operations without leaking secret values and support purge
+	auditRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/audit-logs?limit=50", adminToken, nil, http.StatusOK)
+	rawItems, _ := auditRes["items"].([]any)
+	if len(rawItems) < 3 {
+		t.Fatalf("expected at least 3 audit log entries, got %+v", auditRes)
+	}
+	foundSettingsUpdate := false
+	for _, entry := range rawItems {
+		m, _ := entry.(map[string]any)
+		detail, _ := m["detail"].(string)
+		if strings.Contains(detail, "super-secret-tmdb-token-1234") {
+			t.Fatalf("audit log detail leaked raw tmdb_api_key: %s", detail)
+		}
+		if m["action"] == "settings.update" && strings.Contains(detail, "tmdb_api_key") {
+			foundSettingsUpdate = true
+		}
+	}
+	if !foundSettingsUpdate {
+		t.Fatalf("expected settings.update audit log recording changed key names, got %+v", rawItems)
+	}
+	purgeRes := doJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/admin/audit-logs?retain_days=0", adminToken, nil, http.StatusOK)
+	if _, ok := purgeRes["deleted"]; !ok {
+		t.Fatalf("expected purge deleted count, got %+v", purgeRes)
 	}
 }
 

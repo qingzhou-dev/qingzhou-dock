@@ -162,6 +162,20 @@ export interface ScanTask {
   finished_at?: string
 }
 
+export interface AuditLog {
+  id: number
+  user_id?: number
+  username: string
+  category: string
+  action: string
+  target_type: string
+  target_id: string
+  status: string
+  detail: string
+  ip: string
+  created_at: string
+}
+
 const TOKEN_KEY = 'qz_access_token'
 
 export function getToken(): string {
@@ -391,4 +405,17 @@ export const api = {
 
   listTasks: () => request<ScanTask[]>('/api/v1/admin/tasks'),
   systemStats: () => request<{ system: SystemStats; media: MediaOverviewStats }>('/api/v1/admin/system/stats'),
+  listAuditLogs: (params: { category?: string; status?: string; q?: string; limit?: number; offset?: number } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.category) qs.set('category', params.category)
+    if (params.status) qs.set('status', params.status)
+    if (params.q) qs.set('q', params.q)
+    if (params.limit) qs.set('limit', String(params.limit))
+    if (params.offset) qs.set('offset', String(params.offset))
+    return request<{ items: AuditLog[]; total: number }>(`/api/v1/admin/audit-logs?${qs.toString()}`)
+  },
+  purgeAuditLogs: (retain_days = 30) =>
+    request<{ deleted: number; retain_days: number }>(`/api/v1/admin/audit-logs?retain_days=${retain_days}`, {
+      method: 'DELETE',
+    }),
 }

@@ -149,6 +149,9 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/api/v1/admin/tasks", s.handleAdminListTasks)
 			r.Get("/api/v1/admin/tasks/events", s.handleAdminTaskEvents)
 			r.Get("/api/v1/admin/system/stats", s.handleAdminSystemStats)
+
+			r.Get("/api/v1/admin/audit-logs", s.handleAdminListAuditLogs)
+			r.Delete("/api/v1/admin/audit-logs", s.handleAdminPurgeAuditLogs)
 		})
 	})
 
