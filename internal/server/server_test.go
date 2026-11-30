@@ -1,0 +1,247 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/repository"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/scraper"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/task"
+)
+
+func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
+	tmp := t.TempDir()
+	mediaDir := filepath.Join(tmp, "media")
+	_ = os.MkdirAll(filepath.Join(mediaDir, "Avatar.BDMV/BDMV/STREAM"), 0o755)
+	_ = os.WriteFile(filepath.Join(mediaDir, "test_movie.mp4"), []byte("0123456789ABCDEF"), 0o644)
+	_ = os.WriteFile(filepath.Join(mediaDir, "test_movie.zh.srt"), []byte("1\n00:00:00,000 --> 00:00:02,000\n你好\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(mediaDir, "Avatar.BDMV/BDMV/index.bdmv"), []byte("INDX"), 0o644)
+	_ = os.WriteFile(filepath.Join(mediaDir, "Avatar.BDMV/BDMV/STREAM/00001.m2ts"), []byte("M2TS-BYTES"), 0o644)
+
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	store := repository.NewStore(db)
+	ctx := context.Background()
+	tmdb, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := task.NewManager(store, tmdb, imgCache, nil, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	srv := New(store, mgr, tmdb, imgCache, "test-jwt-secret-1234567890abcdef", tmp)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Setup initial admin
+	res := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/auth/setup", "", map[string]string{
+		"username": "admin", "password": "password123",
+	}, http.StatusCreated)
+	adminToken := res["access_token"].(string)
+
+	// 2. Create mount, movie library, and restricted user
+	mountRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/admin/mounts", adminToken, map[string]any{
+		"name": "local", "driver_type": "local", "base_path": mediaDir,
+	}, http.StatusCreated)
+	mountID := int64(mountRes["id"].(float64))
+
+	libRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/admin/libraries", adminToken, map[string]any{
+		"name": "Movies", "media_type": "movie", "mount_id": mountID, "root_paths": []string{""},
+	}, http.StatusCreated)
+	libID := int64(libRes["id"].(float64))
+
+	kidRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/admin/users", adminToken, map[string]any{
+		"username": "kid", "password": "password123", "role": "user",
+	}, http.StatusCreated)
+	kidID := int64(kidRes["id"].(float64))
+
+	kidLogin := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/auth/login", "", map[string]string{
+		"username": "kid", "password": "password123",
+	}, http.StatusOK)
+	kidToken := kidLogin["access_token"].(string)
+
+	// Seed media item + file source + external subtitle + BDMV source
+	mv, _ := store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID: libID, ItemType: model.ItemMovie, Title: "Test Movie", MatchStatus: model.MatchManual,
+	})
+	fileSrc, _ := store.UpsertMediaSource(ctx, &model.MediaSource{
+		MediaItemID: mv.ID, MountID: mountID, RelPath: "test_movie.mp4", SourceType: model.SourceFile, SourceRole: model.RoleMain, FileSize: 16,
+	})
+	_ = store.ReplaceSourceStreams(ctx, fileSrc.ID, []model.MediaStream{
+		{StreamIndex: 0, StreamType: model.StreamSubtitle, Codec: "srt", Language: "zh", IsExternal: true, RelPath: "test_movie.zh.srt"},
+	})
+	bdmvSrc, _ := store.UpsertMediaSource(ctx, &model.MediaSource{
+		MediaItemID: mv.ID, MountID: mountID, RelPath: "Avatar.BDMV", SourceType: model.SourceBDMV, SourceRole: model.RoleMain,
+		BDMVFiles: []model.BDMVFile{
+			{RelPath: "BDMV/index.bdmv", Size: 4},
+			{RelPath: "BDMV/STREAM/00001.m2ts", Size: 10},
+		},
+	})
+
+	// 3. Kid without library permission is blocked from item & playback token
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/items/"+strconv.FormatInt(mv.ID, 10), nil)
+	req.Header.Set("Authorization", "Bearer "+kidToken)
+	resp, _ := ts.Client().Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for kid without library permission, got %d", resp.StatusCode)
+	}
+
+	// 3b. RBAC: Create role bound to movie library, assign role to kid -> kid gains access
+	movieRole := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/admin/roles", adminToken, map[string]any{
+		"name": "movie_viewer", "description": "Watch movies", "library_ids": []int64{libID},
+	}, http.StatusCreated)
+	movieRoleID := int64(movieRole["id"].(float64))
+	_ = doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/admin/users/"+strconv.FormatInt(kidID, 10)+"/roles", adminToken, map[string]any{
+		"role_ids": []int64{movieRoleID},
+	}, http.StatusOK)
+
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/items/"+strconv.FormatInt(mv.ID, 10), nil)
+	req2.Header.Set("Authorization", "Bearer "+kidToken)
+	resp2, _ := ts.Client().Do(req2)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for kid after RBAC role assignment, got %d", resp2.StatusCode)
+	}
+
+	// 4. Admin issues playback token & tests HTTP Range 206 streaming
+	tokRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/sources/"+strconv.FormatInt(fileSrc.ID, 10)+"/playback-token", adminToken, nil, http.StatusOK)
+	streamURL := ts.URL + tokRes["stream_url"].(string)
+
+	rangeReq, _ := http.NewRequest(http.MethodGet, streamURL, nil)
+	rangeReq.Header.Set("Range", "bytes=4-9")
+	rangeResp, err := ts.Client().Do(rangeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rangeResp.Body.Close()
+	if rangeResp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content, got %d", rangeResp.StatusCode)
+	}
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(rangeResp.Body)
+	if buf.String() != "456789" {
+		t.Fatalf("expected range bytes '456789', got %q", buf.String())
+	}
+
+	// 5. BDMV Plan B manifest + internal m2ts file Range streaming
+	bdmvTokRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/sources/"+strconv.FormatInt(bdmvSrc.ID, 10)+"/playback-token", adminToken, nil, http.StatusOK)
+	bdmvManifestResp, err := ts.Client().Get(ts.URL + bdmvTokRes["stream_url"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bdmvManifestResp.Body.Close()
+	var manifest struct {
+		Files []struct {
+			RelPath string `json:"rel_path"`
+			URL     string `json:"url"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(bdmvManifestResp.Body).Decode(&manifest); err != nil || len(manifest.Files) != 2 {
+		t.Fatalf("unexpected BDMV manifest: %+v (%v)", manifest, err)
+	}
+	m2tsResp, err := ts.Client().Get(ts.URL + manifest.Files[1].URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m2tsResp.Body.Close()
+	var m2tsBuf bytes.Buffer
+	_, _ = m2tsBuf.ReadFrom(m2tsResp.Body)
+	if m2tsBuf.String() != "M2TS-BYTES" {
+		t.Fatalf("expected M2TS-BYTES, got %q", m2tsBuf.String())
+	}
+
+	// 6. Admin directory browsing (FS & Mount)
+	fsBrowse := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/fs/browse?path="+tmp, adminToken, nil, http.StatusOK)
+	fsEntries, _ := fsBrowse["entries"].([]any)
+	if len(fsEntries) != 2 {
+		t.Fatalf("expected 2 dir entries (images, media) in tmp, got %+v", fsBrowse)
+	}
+	mountBrowse := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/mounts/"+strconv.FormatInt(mountID, 10)+"/browse", adminToken, nil, http.StatusOK)
+	mountEntries, _ := mountBrowse["entries"].([]any)
+	if len(mountEntries) != 1 {
+		t.Fatalf("expected 1 dir entry (Avatar.BDMV) in mount, got %+v", mountBrowse)
+	}
+
+	sysStats := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/system/stats", adminToken, nil, http.StatusOK)
+	if sysStats["system"] == nil || sysStats["media"] == nil {
+		t.Fatalf("expected system and media stats, got %+v", sysStats)
+	}
+
+	// 7. Persons listing & credit association
+	person, err := store.UpsertPerson(ctx, &model.Person{TMDBPersonID: 6193, Name: "Leonardo DiCaprio"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.ReplaceMediaCredits(ctx, mv.ID, []model.MediaCredit{{MediaItemID: mv.ID, PersonID: person.ID, CreditType: "actor", CharacterName: "Cobb"}})
+	personsRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/persons", adminToken, nil, http.StatusOK)
+	if int(personsRes["total"].(float64)) != 1 {
+		t.Fatalf("expected 1 person, got %+v", personsRes)
+	}
+
+	// 8. Mark unmatched/manual item as local
+	localRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/admin/items/"+strconv.FormatInt(mv.ID, 10)+"/mark-local", adminToken, nil, http.StatusOK)
+	if localRes["match_status"] != "local" {
+		t.Fatalf("expected match_status local, got %+v", localRes)
+	}
+
+	// 9. Settings must never return raw tmdb_api_key
+	putSettings := doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/admin/settings", adminToken, map[string]string{
+		"tmdb_api_key":      "super-secret-tmdb-token-1234",
+		"tmdb_api_base_url": "https://api.themoviedb.org/4",
+	}, http.StatusOK)
+	if _, leaked := putSettings["tmdb_api_key"]; leaked {
+		t.Fatalf("PUT settings must not return raw tmdb_api_key: %+v", putSettings)
+	}
+	if putSettings["tmdb_api_key_configured"] != "true" || putSettings["tmdb_api_base_url"] != "https://api.themoviedb.org/3" {
+		t.Fatalf("unexpected sanitized settings: %+v", putSettings)
+	}
+	getSettings := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/settings", adminToken, nil, http.StatusOK)
+	if _, leaked := getSettings["tmdb_api_key"]; leaked {
+		t.Fatalf("GET settings must not return raw tmdb_api_key: %+v", getSettings)
+	}
+}
+
+func doJSON(t *testing.T, client *http.Client, method, urlStr, bearer string, body any, expectStatus int) map[string]any {
+	t.Helper()
+	var rdr *bytes.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rdr = bytes.NewReader(b)
+	} else {
+		rdr = bytes.NewReader(nil)
+	}
+	req, err := http.NewRequest(method, urlStr, rdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != expectStatus {
+		var errBuf bytes.Buffer
+		_, _ = errBuf.ReadFrom(resp.Body)
+		t.Fatalf("%s %s expected %d, got %d: %s", method, urlStr, expectStatus, resp.StatusCode, errBuf.String())
+	}
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return out
+}

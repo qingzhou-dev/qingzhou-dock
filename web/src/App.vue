@@ -1,0 +1,66 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import zhCn from 'element-plus/es/locale/lang/zh-cn'
+import { DataBoard, FolderOpened, Search, User, Setting, VideoPlay, SwitchButton } from '@element-plus/icons-vue'
+import { setToken } from './api/client'
+
+const route = useRoute()
+const router = useRouter()
+const isLogin = computed(() => route.path === '/login')
+
+function logout() {
+  setToken('')
+  router.push('/login')
+}
+</script>
+
+<template>
+  <el-config-provider :locale="zhCn">
+    <router-view v-if="isLogin" />
+    <el-container v-else class="app-layout">
+      <el-aside width="236px" class="app-aside">
+        <div class="brand-box">
+          <div class="brand-logo">
+            <el-icon :size="18"><VideoPlay /></el-icon>
+          </div>
+          <div>
+            <div style="font-weight: 700; font-size: 15px;">QingZhou Dock</div>
+            <div class="muted">本地媒体库管理台</div>
+          </div>
+        </div>
+
+        <el-menu :default-active="route.path" router class="app-menu">
+          <el-menu-item index="/">
+            <el-icon><DataBoard /></el-icon>
+            <span>平台概览</span>
+          </el-menu-item>
+          <el-menu-item index="/libraries">
+            <el-icon><FolderOpened /></el-icon>
+            <span>挂载与媒体库</span>
+          </el-menu-item>
+          <el-menu-item index="/media">
+            <el-icon><Search /></el-icon>
+            <span>刮削与纠偏</span>
+          </el-menu-item>
+          <el-menu-item index="/users">
+            <el-icon><User /></el-icon>
+            <span>角色与用户</span>
+          </el-menu-item>
+          <el-menu-item index="/settings">
+            <el-icon><Setting /></el-icon>
+            <span>刮削设置</span>
+          </el-menu-item>
+        </el-menu>
+
+        <div style="padding-top: 12px; border-top: 1px solid var(--el-border-color-light);">
+          <el-button style="width: 100%;" :icon="SwitchButton" @click="logout">退出登录</el-button>
+        </div>
+      </el-aside>
+
+      <el-main class="app-main">
+        <router-view />
+      </el-main>
+    </el-container>
+  </el-config-provider>
+</template>

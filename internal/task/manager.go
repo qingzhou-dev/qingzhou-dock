@@ -1,0 +1,276 @@
+package task
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"sync"
+
+	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/probe"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/repository"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/scanner"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/scraper"
+	"github.com/robfig/cron/v3"
+)
+
+// Event represents an SSE progress notification for connected admin UIs.
+type Event struct {
+	Type string          `json:"type"`
+	Task *model.ScanTask `json:"task"`
+}
+
+// Manager orchestrates async scan/scrape tasks, cron schedules, and filesystem watchers.
+type Manager struct {
+	store          *repository.Store
+	tmdb           *scraper.TMDBClient
+	imgCache       *imagecache.Cache
+	prober         probe.Prober
+	frameExtractor probe.FrameExtractor
+	cronRunner     *cron.Cron
+
+	queue      chan int64
+	mu         sync.Mutex
+	activeLibs map[int64]bool
+
+	subMu       sync.RWMutex
+	subscribers map[chan Event]struct{}
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+// NewManager creates a task Manager.
+func NewManager(store *repository.Store, tmdb *scraper.TMDBClient, imgCache *imagecache.Cache, prober probe.Prober, frameExtractor probe.FrameExtractor) *Manager {
+	return &Manager{
+		store:          store,
+		tmdb:           tmdb,
+		imgCache:       imgCache,
+		prober:         prober,
+		frameExtractor: frameExtractor,
+		cronRunner:     cron.New(),
+		queue:          make(chan int64, 64),
+		activeLibs:     make(map[int64]bool),
+		subscribers:    make(map[chan Event]struct{}),
+	}
+}
+
+// Start recovers interrupted tasks, starts worker goroutines, and loads library cron schedules.
+func (m *Manager) Start(ctx context.Context) {
+	m.ctx, m.cancel = context.WithCancel(ctx)
+	_ = m.store.RecoverStuckTasks(m.ctx)
+	_ = m.ReloadTMDBConfig(m.ctx)
+
+	m.wg.Add(1)
+	go m.workerLoop()
+
+	m.ReloadCron()
+	m.cronRunner.Start()
+}
+
+// Stop gracefully drains workers and stops cron schedules.
+func (m *Manager) Stop() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	stopCtx := m.cronRunner.Stop()
+	<-stopCtx.Done()
+	m.wg.Wait()
+}
+
+// Subscribe registers an SSE subscriber channel.
+func (m *Manager) Subscribe() (<-chan Event, func()) {
+	ch := make(chan Event, 32)
+	m.subMu.Lock()
+	m.subscribers[ch] = struct{}{}
+	m.subMu.Unlock()
+	return ch, func() {
+		m.subMu.Lock()
+		delete(m.subscribers, ch)
+		close(ch)
+		m.subMu.Unlock()
+	}
+}
+
+func (m *Manager) broadcast(evType string, task *model.ScanTask) {
+	m.subMu.RLock()
+	defer m.subMu.RUnlock()
+	for ch := range m.subscribers {
+		select {
+		case ch <- Event{Type: evType, Task: task}:
+		default:
+		}
+	}
+}
+
+// ReloadTMDBConfig applies TMDB API key, proxy, and mirror settings from system_settings.
+func (m *Manager) ReloadTMDBConfig(ctx context.Context) error {
+	settings, err := m.store.GetAllSettings(ctx)
+	if err != nil {
+		return err
+	}
+	return m.tmdb.UpdateConfig(scraper.TMDBConfig{
+		APIKey:       settings["tmdb_api_key"],
+		ProxyURL:     settings["tmdb_proxy_url"],
+		APIBaseURL:   settings["tmdb_api_base_url"],
+		ImageBaseURL: settings["tmdb_image_base_url"],
+		PrimaryLang:  "zh-CN",
+		FallbackLang: "en-US",
+	})
+}
+
+// ReloadCron refreshes cron schedules from all configured libraries.
+func (m *Manager) ReloadCron() {
+	for _, entry := range m.cronRunner.Entries() {
+		m.cronRunner.Remove(entry.ID)
+	}
+	libs, err := m.store.ListLibraries(context.Background())
+	if err != nil {
+		return
+	}
+	for _, lib := range libs {
+		if lib.ScanCron == "" {
+			continue
+		}
+		libID := lib.ID
+		if _, err := m.cronRunner.AddFunc(lib.ScanCron, func() {
+			_, _ = m.EnqueueLibraryScan(context.Background(), libID)
+		}); err != nil {
+			log.Printf("invalid scan_cron %q for library %d: %v", lib.ScanCron, lib.ID, err)
+		}
+	}
+}
+
+// EnqueueLibraryScan queues an asynchronous scan+probe+scrape task for libraryID.
+func (m *Manager) EnqueueLibraryScan(ctx context.Context, libraryID int64) (*model.ScanTask, error) {
+	m.mu.Lock()
+	if m.activeLibs[libraryID] {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("library %d already has an active scan task", libraryID)
+	}
+	m.activeLibs[libraryID] = true
+	m.mu.Unlock()
+
+	libIDPtr := libraryID
+	t, err := m.store.CreateScanTask(ctx, &model.ScanTask{
+		TaskType:  "scan_library",
+		LibraryID: &libIDPtr,
+	})
+	if err != nil {
+		m.mu.Lock()
+		delete(m.activeLibs, libraryID)
+		m.mu.Unlock()
+		return nil, err
+	}
+
+	m.broadcast("task_created", t)
+	select {
+	case m.queue <- t.ID:
+	default:
+		// If channel full, spawn non-blocking enqueue after worker frees up.
+		go func(id int64) {
+			select {
+			case m.queue <- id:
+			case <-m.ctx.Done():
+			}
+		}(t.ID)
+	}
+	return t, nil
+}
+
+// StartWatcher watches all local library directories when watch_enabled = true.
+func (m *Manager) StartWatcher(ctx context.Context) (*scanner.Watcher, error) {
+	w, err := scanner.NewWatcher(0, func(libraryID int64) {
+		_, _ = m.EnqueueLibraryScan(context.Background(), libraryID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	m.SyncWatcherRoots(ctx, w)
+	go func() {
+		_ = w.Run(ctx)
+	}()
+	return w, nil
+}
+
+// SyncWatcherRoots registers local root directories of watch-enabled libraries.
+func (m *Manager) SyncWatcherRoots(ctx context.Context, w *scanner.Watcher) {
+	if w == nil {
+		return
+	}
+	libs, err := m.store.ListLibraries(ctx)
+	if err != nil {
+		return
+	}
+	for _, lib := range libs {
+		if !lib.WatchEnabled {
+			continue
+		}
+		mount, err := m.store.GetMount(ctx, lib.MountID)
+		if err != nil || mount.DriverType != model.DriverLocal {
+			continue
+		}
+		var absRoots []string
+		roots := lib.RootPaths
+		if len(roots) == 0 {
+			roots = []string{""}
+		}
+		for _, r := range roots {
+			if r == "" {
+				absRoots = append(absRoots, mount.BasePath)
+			} else {
+				absRoots = append(absRoots, mount.BasePath+"/"+r)
+			}
+		}
+		_ = w.WatchLibrary(lib.ID, absRoots)
+	}
+}
+
+func (m *Manager) workerLoop() {
+	defer m.wg.Done()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case taskID := <-m.queue:
+			m.runTask(taskID)
+		}
+	}
+}
+
+func (m *Manager) runTask(taskID int64) {
+	t, err := m.store.GetScanTask(m.ctx, taskID)
+	if err != nil || t.LibraryID == nil {
+		return
+	}
+	libID := *t.LibraryID
+	defer func() {
+		m.mu.Lock()
+		delete(m.activeLibs, libID)
+		m.mu.Unlock()
+	}()
+
+	_ = m.store.MarkTaskRunning(m.ctx, taskID)
+	t, _ = m.store.GetScanTask(m.ctx, taskID)
+	m.broadcast("task_started", t)
+
+	err = m.executeLibraryScan(m.ctx, taskID, libID)
+	if err != nil {
+		_ = m.store.FinishTask(m.ctx, taskID, model.TaskFailed, err.Error())
+		if updated, gErr := m.store.GetScanTask(m.ctx, taskID); gErr == nil {
+			m.broadcast("task_failed", updated)
+		}
+		return
+	}
+
+	_ = m.store.FinishTask(m.ctx, taskID, model.TaskCompleted, "")
+	_ = m.store.TouchLibraryScanned(m.ctx, libID)
+	if updated, gErr := m.store.GetScanTask(m.ctx, taskID); gErr == nil {
+		m.broadcast("task_completed", updated)
+	}
+}
+
+var _ = json.Marshal

@@ -1,0 +1,941 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/auth"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/repository"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/scraper"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/storage"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/sysinfo"
+)
+
+// --- Storage Mounts ---
+
+func (s *Server) handleAdminListMounts(w http.ResponseWriter, r *http.Request) {
+	mounts, err := s.store.ListMounts(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if mounts == nil {
+		mounts = []model.StorageMount{}
+	}
+	writeJSON(w, http.StatusOK, mounts)
+}
+
+func (s *Server) handleAdminCreateMount(w http.ResponseWriter, r *http.Request) {
+	var req model.StorageMount
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid mount payload")
+		return
+	}
+	if req.DriverType == "" {
+		req.DriverType = model.DriverLocal
+	}
+	if _, err := storage.NewDriver(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	created, err := s.store.CreateMount(r.Context(), &req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleAdminUpdateMount(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid mount id")
+		return
+	}
+	var req model.StorageMount
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid mount payload")
+		return
+	}
+	req.ID = id
+	if err := s.store.UpdateMount(r.Context(), &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, _ := s.store.GetMount(r.Context(), id)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAdminDeleteMount(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid mount id")
+		return
+	}
+	if err := s.store.DeleteMount(r.Context(), id); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+// --- Libraries ---
+
+func (s *Server) handleAdminListLibraries(w http.ResponseWriter, r *http.Request) {
+	libs, err := s.store.ListLibraries(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if libs == nil {
+		libs = []model.Library{}
+	}
+	writeJSON(w, http.StatusOK, libs)
+}
+
+func (s *Server) handleAdminCreateLibrary(w http.ResponseWriter, r *http.Request) {
+	var req model.Library
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid library payload")
+		return
+	}
+	created, err := s.store.CreateLibrary(r.Context(), &req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.tasks.ReloadCron()
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleAdminUpdateLibrary(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid library id")
+		return
+	}
+	var req model.Library
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid library payload")
+		return
+	}
+	req.ID = id
+	if err := s.store.UpdateLibrary(r.Context(), &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.tasks.ReloadCron()
+	updated, _ := s.store.GetLibrary(r.Context(), id)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAdminDeleteLibrary(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid library id")
+		return
+	}
+	if err := s.store.DeleteLibrary(r.Context(), id); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.tasks.ReloadCron()
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleAdminScanLibrary(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid library id")
+		return
+	}
+	if _, err := s.store.GetLibrary(r.Context(), id); err != nil {
+		writeError(w, http.StatusNotFound, "library not found")
+		return
+	}
+	tk, err := s.tasks.EnqueueLibraryScan(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, tk)
+}
+
+// --- Unmatched, TMDB Search, Reidentify & Manual Edit ---
+
+func (s *Server) handleAdminListUnmatched(w http.ResponseWriter, r *http.Request) {
+	libs, err := s.store.ListLibraries(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var allLibIDs []int64
+	for _, l := range libs {
+		allLibIDs = append(allLibIDs, l.ID)
+	}
+	items, total, err := s.store.ListMediaItems(r.Context(), repository.ItemFilter{
+		LibraryIDs:  allLibIDs,
+		MatchStatus: string(model.MatchUnmatched),
+		Limit:       parseIntQuery(r, "limit", 100),
+		Offset:      parseIntQuery(r, "offset", 0),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []model.MediaItem{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
+}
+
+func (s *Server) handleAdminSearchTMDB(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeError(w, http.StatusBadRequest, "query parameter q is required")
+		return
+	}
+	year := parseIntQuery(r, "year", 0)
+	mediaType := strings.ToLower(r.URL.Query().Get("type"))
+	if mediaType == "tv" || mediaType == "anime" {
+		res, err := s.tmdb.SearchTV(r.Context(), q, year)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	res, err := s.tmdb.SearchMovie(r.Context(), q, year)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAdminReidentifyItem(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid item id")
+		return
+	}
+	var req struct {
+		TMDBID int64 `json:"tmdb_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.TMDBID <= 0 {
+		writeError(w, http.StatusBadRequest, "valid tmdb_id is required")
+		return
+	}
+	updated, err := s.tasks.ReidentifyItem(r.Context(), id, req.TMDBID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAdminUpdateItem(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid item id")
+		return
+	}
+	var req struct {
+		Title         string   `json:"title"`
+		OriginalTitle string   `json:"original_title"`
+		Overview      string   `json:"overview"`
+		ReleaseDate   string   `json:"release_date"`
+		Year          int      `json:"year"`
+		LockedFields  []string `json:"locked_fields"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	if err := s.store.UpdateMediaItemManual(r.Context(), id, req.Title, req.OriginalTitle, req.Overview, req.ReleaseDate, req.Year, req.LockedFields); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	item, _ := s.store.GetMediaItem(r.Context(), id)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleAdminMarkItemLocal(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid item id")
+		return
+	}
+	updated, err := s.tasks.MarkItemLocal(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAdminUploadItemPoster(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid item id")
+		return
+	}
+	if _, err := s.store.GetMediaItem(r.Context(), id); err != nil {
+		writeError(w, http.StatusNotFound, "item not found")
+		return
+	}
+	if err := r.ParseMultipartForm(12 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid multipart form")
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "file field is required")
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, 10<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "failed to read file")
+		return
+	}
+	relKey, err := s.imgCache.SaveBytes("posters", fmt.Sprintf("custom_%d", id), data)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.store.SetMediaItemPoster(r.Context(), id, relKey, true); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	updated, _ := s.store.GetMediaItem(r.Context(), id)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAdminRefreshPerson(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid person id")
+		return
+	}
+	updated, err := s.tasks.RefreshPerson(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAdminPreviewTMDBImage(w http.ResponseWriter, r *http.Request) {
+	imgPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if imgPath == "" || strings.Contains(imgPath, "..") {
+		writeError(w, http.StatusBadRequest, "invalid image path")
+		return
+	}
+	rawURL := s.tmdb.ImageURL(imgPath, "w300")
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, rawURL, nil)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	resp, err := s.tmdb.HTTPClient().Do(req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeError(w, resp.StatusCode, "tmdb image unavailable")
+		return
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 10*1024*1024))
+}
+
+// --- RBAC: Roles, Users & Permissions ---
+
+func (s *Server) handleAdminListRoles(w http.ResponseWriter, r *http.Request) {
+	roles, err := s.store.ListRoles(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if roles == nil {
+		roles = []model.Role{}
+	}
+	writeJSON(w, http.StatusOK, roles)
+}
+
+func (s *Server) handleAdminCreateRole(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name         string  `json:"name"`
+		Description  string  `json:"description"`
+		IsAdmin      bool    `json:"is_admin"`
+		AllLibraries bool    `json:"all_libraries"`
+		LibraryIDs   []int64 `json:"library_ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid role payload")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		writeError(w, http.StatusBadRequest, "role name is required")
+		return
+	}
+	created, err := s.store.CreateRole(r.Context(), &model.Role{
+		Name:         req.Name,
+		Description:  strings.TrimSpace(req.Description),
+		IsAdmin:      req.IsAdmin,
+		AllLibraries: req.AllLibraries,
+		LibraryIDs:   req.LibraryIDs,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleAdminUpdateRole(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid role id")
+		return
+	}
+	var req struct {
+		Name         string  `json:"name"`
+		Description  string  `json:"description"`
+		IsAdmin      bool    `json:"is_admin"`
+		AllLibraries bool    `json:"all_libraries"`
+		LibraryIDs   []int64 `json:"library_ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid role payload")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		writeError(w, http.StatusBadRequest, "role name is required")
+		return
+	}
+	err = s.store.UpdateRole(r.Context(), &model.Role{
+		ID:           id,
+		Name:         req.Name,
+		Description:  strings.TrimSpace(req.Description),
+		IsAdmin:      req.IsAdmin,
+		AllLibraries: req.AllLibraries,
+		LibraryIDs:   req.LibraryIDs,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, _ := s.store.GetRole(r.Context(), id)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAdminDeleteRole(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid role id")
+		return
+	}
+	if err := s.store.DeleteRole(r.Context(), id); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
+	users, err := s.store.ListUsers(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	type userWithPerms struct {
+		model.User
+		IsAdmin    bool    `json:"is_admin"`
+		LibraryIDs []int64 `json:"library_ids"`
+	}
+	out := make([]userWithPerms, 0, len(users))
+	for i := range users {
+		ids, _ := s.store.GetUserLibraryIDs(r.Context(), &users[i])
+		if ids == nil {
+			ids = []int64{}
+		}
+		isAdmin, _ := s.store.IsUserAdmin(r.Context(), users[i].ID)
+		out = append(out, userWithPerms{User: users[i], IsAdmin: isAdmin, LibraryIDs: ids})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string         `json:"username"`
+		Password string         `json:"password"`
+		Role     model.UserRole `json:"role"`
+		RoleIDs  []int64        `json:"role_ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user payload")
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" || len(req.Password) < 6 {
+		writeError(w, http.StatusBadRequest, "username required and password >= 6 chars")
+		return
+	}
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var u *model.User
+	if len(req.RoleIDs) > 0 {
+		u, err = s.store.CreateUserWithRoles(r.Context(), req.Username, hash, req.RoleIDs)
+	} else {
+		if req.Role != model.RoleAdmin {
+			req.Role = model.RoleUser
+		}
+		u, err = s.store.CreateUser(r.Context(), req.Username, hash, req.Role)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, u)
+}
+
+func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	var req struct {
+		IsActive bool    `json:"is_active"`
+		Password string  `json:"password"`
+		RoleIDs  []int64 `json:"role_ids"`
+		HasRoles bool    `json:"has_roles"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	var pwHash string
+	if req.Password != "" {
+		if len(req.Password) < 6 {
+			writeError(w, http.StatusBadRequest, "password must be at least 6 characters")
+			return
+		}
+		pwHash, err = auth.HashPassword(req.Password)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	updateRoles := req.HasRoles || req.RoleIDs != nil
+	if err := s.store.UpdateUserAccount(r.Context(), id, req.IsActive, pwHash, req.RoleIDs, updateRoles); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	u, _ := s.store.GetUserByID(r.Context(), id)
+	writeJSON(w, http.StatusOK, u)
+}
+
+func (s *Server) handleAdminSetUserRoles(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	var req struct {
+		RoleIDs []int64 `json:"role_ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	if err := s.store.SetUserRoles(r.Context(), id, req.RoleIDs); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	u, _ := s.store.GetUserByID(r.Context(), id)
+	writeJSON(w, http.StatusOK, u)
+}
+
+func (s *Server) handleAdminSetUserPermissions(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	var req struct {
+		LibraryIDs []int64 `json:"library_ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	if err := s.store.SetUserLibraryPermissions(r.Context(), id, req.LibraryIDs); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user_id": id, "library_ids": req.LibraryIDs})
+}
+
+// --- Settings & Tasks ---
+
+func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.store.GetAllSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, sanitizeSettingsForResponse(settings))
+}
+
+func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var req map[string]string
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid settings payload")
+		return
+	}
+
+	toSave := make(map[string]string)
+	for k, v := range req {
+		switch k {
+		case "tmdb_api_key_configured", "tmdb_api_key_hint", "clear_tmdb_api_key":
+			continue
+		case "tmdb_api_key":
+			if strings.TrimSpace(v) != "" {
+				toSave[k] = strings.TrimSpace(v)
+			}
+		case "tmdb_api_base_url":
+			toSave[k] = scraper.NormalizeTMDBAPIBase(v)
+		default:
+			toSave[k] = v
+		}
+	}
+	if req["clear_tmdb_api_key"] == "true" {
+		toSave["tmdb_api_key"] = ""
+	}
+
+	if len(toSave) > 0 {
+		if err := s.store.SetSettings(r.Context(), toSave); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if err := s.tasks.ReloadTMDBConfig(r.Context()); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid TMDB/proxy config: "+err.Error())
+		return
+	}
+	fresh, err := s.store.GetAllSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, sanitizeSettingsForResponse(fresh))
+}
+
+func sanitizeSettingsForResponse(raw map[string]string) map[string]string {
+	out := make(map[string]string, len(raw)+2)
+	for k, v := range raw {
+		if k == "tmdb_api_key" {
+			continue
+		}
+		if k == "tmdb_api_base_url" {
+			out[k] = scraper.NormalizeTMDBAPIBase(v)
+			continue
+		}
+		out[k] = v
+	}
+	secret := strings.TrimSpace(raw["tmdb_api_key"])
+	if secret != "" {
+		out["tmdb_api_key_configured"] = "true"
+		out["tmdb_api_key_hint"] = maskSecret(secret)
+	} else {
+		out["tmdb_api_key_configured"] = "false"
+		out["tmdb_api_key_hint"] = ""
+	}
+	return out
+}
+
+func maskSecret(s string) string {
+	n := len(s)
+	if n <= 8 {
+		return "••••"
+	}
+	return s[:4] + "••••••" + s[n-4:]
+}
+
+func (s *Server) handleAdminTestTMDB(w http.ResponseWriter, r *http.Request) {
+	results, err := s.tmdb.SearchMovie(r.Context(), "Inception", 2010)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"results": len(results),
+	})
+}
+
+func (s *Server) handleAdminListTasks(w http.ResponseWriter, r *http.Request) {
+	tasks, err := s.store.ListScanTasks(r.Context(), parseIntQuery(r, "limit", 50))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if tasks == nil {
+		tasks = []model.ScanTask{}
+	}
+	writeJSON(w, http.StatusOK, tasks)
+}
+
+func (s *Server) handleAdminTaskEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	ch, unsub := s.tasks.Subscribe()
+	defer unsub()
+
+	_, _ = fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
+	flusher.Flush()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, open := <-ch:
+			if !open {
+				return
+			}
+			b, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, string(b))
+			flusher.Flush()
+		}
+	}
+}
+
+// --- System Stats ---
+
+func (s *Server) handleAdminSystemStats(w http.ResponseWriter, r *http.Request) {
+	paths := []sysinfo.MountPath{
+		{Name: "平台数据目录", Path: s.dataDir},
+	}
+	if mounts, err := s.store.ListMounts(r.Context()); err == nil {
+		for _, m := range mounts {
+			if m.DriverType == model.DriverLocal && m.BasePath != "" {
+				paths = append(paths, sysinfo.MountPath{
+					Name: "挂载: " + m.Name,
+					Path: m.BasePath,
+				})
+			}
+		}
+	}
+
+	sysStats := s.sysCollector.Collect(r.Context(), paths)
+	mediaStats, err := s.store.GetMediaOverviewStats(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"system": sysStats,
+		"media":  mediaStats,
+	})
+}
+
+// --- Directory Browsing ---
+
+type dirEntryDTO struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+func (s *Server) handleAdminBrowseFS(w http.ResponseWriter, r *http.Request) {
+	reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	showHidden := r.URL.Query().Get("show_hidden") == "1" || r.URL.Query().Get("show_hidden") == "true"
+
+	quickRoots := discoverQuickRoots()
+	if reqPath == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			reqPath = home
+		} else if len(quickRoots) > 0 {
+			reqPath = quickRoots[0].Path
+		} else {
+			reqPath = "/"
+		}
+	}
+
+	absPath, err := filepath.Abs(reqPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid path")
+		return
+	}
+	st, err := os.Stat(absPath)
+	if err != nil || !st.IsDir() {
+		writeError(w, http.StatusBadRequest, "directory not found")
+		return
+	}
+
+	dirEntries, err := os.ReadDir(absPath)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "cannot read directory: "+err.Error())
+		return
+	}
+
+	entries := make([]dirEntryDTO, 0, len(dirEntries))
+	for _, de := range dirEntries {
+		if !de.IsDir() {
+			continue
+		}
+		name := de.Name()
+		if !showHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		entries = append(entries, dirEntryDTO{
+			Name: name,
+			Path: filepath.Join(absPath, name),
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+
+	parent := filepath.Dir(absPath)
+	if parent == absPath {
+		parent = ""
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"current_path": absPath,
+		"parent_path":  parent,
+		"quick_roots":  quickRoots,
+		"entries":      entries,
+	})
+}
+
+func (s *Server) handleAdminBrowseMount(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid mount id")
+		return
+	}
+	mount, err := s.store.GetMount(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "mount not found")
+		return
+	}
+	drv, err := storage.NewDriver(*mount)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	relPath := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(r.URL.Query().Get("rel_path"))), "/")
+	if relPath == "." {
+		relPath = ""
+	}
+	showHidden := r.URL.Query().Get("show_hidden") == "1" || r.URL.Query().Get("show_hidden") == "true"
+
+	items, err := drv.ListDir(r.Context(), relPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "cannot list mount directory: "+err.Error())
+		return
+	}
+
+	entries := make([]dirEntryDTO, 0, len(items))
+	for _, item := range items {
+		if !item.IsDir {
+			continue
+		}
+		if !showHidden && strings.HasPrefix(item.Name, ".") {
+			continue
+		}
+		entries = append(entries, dirEntryDTO{
+			Name: item.Name,
+			Path: item.RelPath,
+		})
+	}
+
+	parent := ""
+	hasParent := relPath != ""
+	if hasParent {
+		p := path.Dir(relPath)
+		if p != "." {
+			parent = p
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mount_id":     mount.ID,
+		"current_path": relPath,
+		"parent_path":  parent,
+		"has_parent":   hasParent,
+		"entries":      entries,
+	})
+}
+
+func discoverQuickRoots() []dirEntryDTO {
+	var roots []dirEntryDTO
+	seen := make(map[string]bool)
+	addIfDir := func(label, p string) {
+		if p == "" || seen[p] {
+			return
+		}
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			seen[p] = true
+			roots = append(roots, dirEntryDTO{Name: label, Path: p})
+		}
+	}
+
+	if home, err := os.UserHomeDir(); err == nil {
+		addIfDir("主目录 (~)", home)
+	}
+	if runtime.GOOS == "darwin" {
+		addIfDir("外接卷 (/Volumes)", "/Volumes")
+	} else if runtime.GOOS != "windows" {
+		addIfDir("挂载点 (/mnt)", "/mnt")
+		addIfDir("媒体 (/media)", "/media")
+	} else {
+		for c := 'C'; c <= 'Z'; c++ {
+			drv := fmt.Sprintf("%c:\\", c)
+			addIfDir(drv, drv)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		addIfDir("根目录 (/)", "/")
+	}
+	return roots
+}

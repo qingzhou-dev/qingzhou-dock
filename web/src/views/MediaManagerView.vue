@@ -1,0 +1,672 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Search, Picture, User, Film, Refresh, InfoFilled } from '@element-plus/icons-vue'
+import {
+  api,
+  imageUrl,
+  tmdbPreviewUrl,
+  type ItemDetail,
+  type MediaItem,
+  type Person,
+  type TMDBSearchResult,
+} from '../api/client'
+
+const tab = ref<'unmatched' | 'all' | 'persons'>('unmatched')
+const query = ref('')
+const personQuery = ref('')
+const items = ref<MediaItem[]>([])
+const persons = ref<Person[]>([])
+
+// Detail drawer
+const detailVisible = ref(false)
+const detailLoading = ref(false)
+const detail = ref<ItemDetail | null>(null)
+const seasonChildren = ref<Record<number, MediaItem[]>>({})
+
+// Person detail dialog
+const personDialogVisible = ref(false)
+const personLoading = ref(false)
+const personRefreshing = ref(false)
+const activePerson = ref<Person | null>(null)
+const personWorks = ref<MediaItem[]>([])
+
+// Reidentify dialog
+const activeItem = ref<MediaItem | null>(null)
+const tmdbType = ref('movie')
+const tmdbQuery = ref('')
+const tmdbYear = ref<number | undefined>(undefined)
+const tmdbResults = ref<TMDBSearchResult[]>([])
+const searching = ref(false)
+
+// Manual edit dialog
+const editItem = ref<MediaItem | null>(null)
+const editForm = ref({
+  title: '',
+  original_title: '',
+  year: 0,
+  release_date: '',
+  overview: '',
+  locked_fields: [] as string[],
+})
+
+const lockOptions = [
+  { key: 'title', label: '标题' },
+  { key: 'original_title', label: '原标题' },
+  { key: 'overview', label: '简介' },
+  { key: 'release_date', label: '发行日期' },
+  { key: 'year', label: '年份' },
+  { key: 'poster_path', label: '海报' },
+]
+
+async function load() {
+  try {
+    if (tab.value === 'unmatched') {
+      const res = await api.listUnmatched()
+      items.value = res.items
+    } else if (tab.value === 'all') {
+      const res = await api.listItems(query.value)
+      items.value = res.items
+    } else {
+      const res = await api.listPersons(personQuery.value)
+      persons.value = res.items
+    }
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  }
+}
+
+onMounted(load)
+
+async function openDetail(item: MediaItem) {
+  detailVisible.value = true
+  detailLoading.value = true
+  detail.value = null
+  seasonChildren.value = {}
+  try {
+    const res = await api.getItemDetail(item.id)
+    detail.value = res
+    if (res.item.item_type === 'series' && res.children) {
+      for (const s of res.children) {
+        api.getItemDetail(s.id).then((sd) => {
+          seasonChildren.value[s.id] = sd.children || []
+        }).catch(() => {})
+      }
+    }
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+async function openPersonDetail(personId: number) {
+  personDialogVisible.value = true
+  personLoading.value = true
+  activePerson.value = null
+  personWorks.value = []
+  try {
+    const res = await api.getPersonDetail(personId)
+    activePerson.value = res.person
+    personWorks.value = res.items || []
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  } finally {
+    personLoading.value = false
+  }
+}
+
+async function refreshPersonInfo() {
+  if (!activePerson.value) return
+  personRefreshing.value = true
+  try {
+    const updated = await api.refreshPerson(activePerson.value.id)
+    activePerson.value = updated
+    ElMessage.success('已从 TMDB 更新演职员资料')
+    if (tab.value === 'persons') {
+      await load()
+    }
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  } finally {
+    personRefreshing.value = false
+  }
+}
+
+function openReidentify(item: MediaItem) {
+  activeItem.value = item
+  tmdbType.value = item.item_type === 'series' ? 'tv' : 'movie'
+  tmdbQuery.value = item.title
+  tmdbYear.value = item.year || undefined
+  tmdbResults.value = []
+}
+
+async function doTMDBSearch() {
+  if (!tmdbQuery.value.trim()) return
+  searching.value = true
+  try {
+    tmdbResults.value = await api.searchTMDB(tmdbType.value, tmdbQuery.value, tmdbYear.value || 0)
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  } finally {
+    searching.value = false
+  }
+}
+
+async function bindTMDB(tmdbId: number) {
+  if (!activeItem.value) return
+  try {
+    await api.reidentifyItem(activeItem.value.id, tmdbId)
+    ElMessage.success(`条目 "${activeItem.value.title}" 已绑定 TMDB #${tmdbId}`)
+    activeItem.value = null
+    await load()
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  }
+}
+
+function openEdit(item: MediaItem) {
+  editItem.value = item
+  editForm.value = {
+    title: item.title,
+    original_title: item.original_title || '',
+    year: item.year || 0,
+    release_date: item.release_date || '',
+    overview: item.overview || '',
+    locked_fields: [...(item.locked_fields || ['title', 'overview'])],
+  }
+}
+
+async function saveEdit() {
+  if (!editItem.value) return
+  try {
+    await api.updateItem(editItem.value.id, editForm.value)
+    ElMessage.success('元数据已保存并锁定指定字段')
+    editItem.value = null
+    await load()
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function markLocal(item: MediaItem) {
+  try {
+    await api.markItemLocal(item.id)
+    ElMessage.success(`已将「${item.title}」设为本地视频，不再重复匹配`)
+    await load()
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function onPosterFileChange(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file || !editItem.value) return
+  try {
+    const updated = await api.uploadItemPoster(editItem.value.id, file)
+    editItem.value.poster_path = updated.poster_path
+    if (!editForm.value.locked_fields.includes('poster_path')) {
+      editForm.value.locked_fields.push('poster_path')
+    }
+    ElMessage.success('自定义封面已上传并锁定')
+    await load()
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  } finally {
+    input.value = ''
+  }
+}
+
+function statusTagType(s: string): 'success' | 'warning' | 'info' {
+  if (s === 'unmatched') return 'warning'
+  if (s === 'local') return 'info'
+  return 'success'
+}
+
+function statusLabel(s: string): string {
+  if (s === 'matched') return '已刮削'
+  if (s === 'manual') return '已手动匹配'
+  if (s === 'local') return '本地视频'
+  return '待确认'
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '-'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let val = bytes
+  let idx = 0
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024
+    idx++
+  }
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`
+}
+
+function creditLabel(t: string): string {
+  if (t === 'director') return '导演'
+  if (t === 'writer') return '编剧'
+  return '演员'
+}
+</script>
+
+<template>
+  <div>
+    <div class="page-head">
+      <div>
+        <h2>刮削与纠偏</h2>
+        <p>查看海报剧照、演职员资料与媒体源流信息，处理未命中条目或锁定自定义元数据</p>
+      </div>
+    </div>
+
+    <el-card class="section-card">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 12px;">
+        <el-radio-group v-model="tab" @change="load">
+          <el-radio-button value="unmatched">待人工匹配</el-radio-button>
+          <el-radio-button value="all">全部媒体</el-radio-button>
+          <el-radio-button value="persons">演职员库</el-radio-button>
+        </el-radio-group>
+
+        <div v-if="tab === 'all'" style="display: flex; gap: 8px;">
+          <el-input v-model="query" placeholder="搜索片名 / 简介…" style="width: 240px;" clearable @keyup.enter="load" />
+          <el-button :icon="Search" @click="load">搜索</el-button>
+        </div>
+        <div v-if="tab === 'persons'" style="display: flex; gap: 8px;">
+          <el-input v-model="personQuery" placeholder="搜索演员 / 导演姓名…" style="width: 240px;" clearable @keyup.enter="load" />
+          <el-button :icon="Search" @click="load">搜索</el-button>
+        </div>
+      </div>
+
+      <!-- Media Items Table -->
+      <el-table v-if="tab !== 'persons'" :data="items" empty-text="暂无媒体条目">
+        <el-table-column label="海报" width="76">
+          <template #default="{ row }">
+            <el-image
+              v-if="row.poster_path"
+              :src="imageUrl(row.poster_path, 'thumb')"
+              fit="cover"
+              style="width: 48px; height: 68px; border-radius: 6px; cursor: pointer; display: block;"
+              @click="openDetail(row)"
+            />
+            <div
+              v-else
+              style="width: 48px; height: 68px; border-radius: 6px; background: rgba(148,163,184,0.12); display: grid; place-items: center; cursor: pointer;"
+              @click="openDetail(row)"
+            >
+              <el-icon color="#64748b"><Picture /></el-icon>
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="标题" min-width="220">
+          <template #default="{ row }">
+            <div style="font-weight: 600; cursor: pointer;" @click="openDetail(row)">{{ row.title }}</div>
+            <div v-if="row.original_title" class="muted">{{ row.original_title }}</div>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="类型" width="90">
+          <template #default="{ row }">
+            <el-tag size="small">{{ row.item_type }}</el-tag>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="年份 / 评分" width="120">
+          <template #default="{ row }">
+            <div>{{ row.year || '-' }}</div>
+            <div v-if="row.rating" class="muted">★ {{ row.rating.toFixed(1) }}</div>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="TMDB ID" width="110">
+          <template #default="{ row }">
+            <span class="mono">{{ row.tmdb_id || '-' }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="statusTagType(row.match_status)">
+              {{ statusLabel(row.match_status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="操作" width="330" align="right">
+          <template #default="{ row }">
+            <div class="table-actions">
+              <el-button text bg size="small" :icon="InfoFilled" @click="openDetail(row)">详情</el-button>
+              <el-button type="primary" text bg size="small" @click="openReidentify(row)">重新匹配</el-button>
+              <el-button v-if="row.match_status === 'unmatched'" type="info" text bg size="small" @click="markLocal(row)">
+                无需匹配
+              </el-button>
+              <el-button text bg size="small" @click="openEdit(row)">编辑</el-button>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <!-- Persons Grid / Table -->
+      <div v-else>
+        <el-empty v-if="persons.length === 0" description="暂无演职员数据（刮削电影或剧集后会自动入库）" />
+        <el-row v-else :gutter="14">
+          <el-col v-for="p in persons" :key="p.id" :xs="12" :sm="8" :md="6" :lg="4" style="margin-bottom: 14px;">
+            <el-card
+              shadow="hover"
+              style="cursor: pointer; border-radius: 12px;"
+              :body-style="{ padding: '12px', textAlign: 'center' }"
+              @click="openPersonDetail(p.id)"
+            >
+              <el-avatar :size="72" :src="p.profile_path ? imageUrl(p.profile_path, 'thumb') : undefined" style="margin-bottom: 8px;">
+                <el-icon :size="28"><User /></el-icon>
+              </el-avatar>
+              <div style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ p.name }}</div>
+              <div class="muted" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ p.original_name || '-' }}</div>
+              <el-tag size="small" type="info" style="margin-top: 6px;">{{ p.media_count || 0 }} 部作品</el-tag>
+            </el-card>
+          </el-col>
+        </el-row>
+      </div>
+    </el-card>
+
+    <!-- Media Detail Drawer (Backdrop, Poster, Genres, Collection, Credits, Sources/Streams) -->
+    <el-drawer v-model="detailVisible" title="媒体详情" size="62%" destroy-on-close>
+      <div v-loading="detailLoading" style="min-height: 240px;">
+        <template v-if="detail">
+          <!-- Backdrop Banner + Poster + Core Metadata -->
+          <div
+            class="sub-box"
+            :style="detail.item.backdrop_path ? {
+              backgroundImage: `linear-gradient(to right, rgba(9,13,22,0.95), rgba(9,13,22,0.75)), url(${imageUrl(detail.item.backdrop_path, 'medium')})`,
+              backgroundSize: 'cover',
+              backgroundPosition: 'center',
+            } : {}"
+            style="padding: 18px; display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap;"
+          >
+            <el-image
+              v-if="detail.item.poster_path"
+              :src="imageUrl(detail.item.poster_path, 'medium')"
+              :preview-src-list="[imageUrl(detail.item.poster_path, 'orig')]"
+              fit="cover"
+              style="width: 136px; height: 200px; border-radius: 10px; flex-shrink: 0; box-shadow: 0 10px 25px rgba(0,0,0,0.45);"
+            />
+            <div
+              v-else
+              style="width: 136px; height: 200px; border-radius: 10px; background: rgba(148,163,184,0.12); display: grid; place-items: center; flex-shrink: 0;"
+            >
+              <el-icon :size="36" color="#64748b"><Picture /></el-icon>
+            </div>
+
+            <div style="flex: 1; min-width: 240px;">
+              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <h3 style="margin: 0; font-size: 20px;">{{ detail.item.title }}</h3>
+                <el-tag v-if="detail.item.rating" type="warning" size="small">★ {{ detail.item.rating.toFixed(1) }}</el-tag>
+                <el-tag v-if="detail.item.tmdb_id" type="primary" size="small">TMDB #{{ detail.item.tmdb_id }}</el-tag>
+                <el-tag v-if="detail.item.imdb_id" type="info" size="small">{{ detail.item.imdb_id }}</el-tag>
+              </div>
+              <div v-if="detail.item.original_title" class="muted" style="margin-top: 4px;">
+                {{ detail.item.original_title }} · {{ detail.item.release_date || detail.item.year || '-' }}
+              </div>
+              <div v-if="detail.item.tagline" style="color: #7dd3fc; font-style: italic; margin-top: 8px; font-size: 13px;">
+                “{{ detail.item.tagline }}”
+              </div>
+              <p style="margin: 10px 0; color: #cbd5e1; font-size: 13px; line-height: 1.65;">
+                {{ detail.item.overview || '暂无简介' }}
+              </p>
+
+              <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px;">
+                <el-tag v-for="g in (detail.genres || [])" :key="g.id" size="small">{{ g.name }}</el-tag>
+                <el-tag v-if="detail.collection" size="small" type="success">合集：{{ detail.collection.name }}</el-tag>
+              </div>
+            </div>
+          </div>
+
+          <!-- Credits (Cast & Crew) -->
+          <div style="margin-top: 18px;">
+            <h4 style="margin: 0 0 10px; display: flex; align-items: center; gap: 6px;">
+              <el-icon><User /></el-icon>
+              <span>演职员表 ({{ (detail.credits || []).length }})</span>
+            </h4>
+            <el-empty v-if="!detail.credits || detail.credits.length === 0" description="暂无演职员信息" :image-size="48" />
+            <div v-else style="display: flex; gap: 12px; overflow-x: auto; padding-bottom: 8px;">
+              <div
+                v-for="c in detail.credits"
+                :key="c.id"
+                class="sub-box"
+                style="width: 112px; flex-shrink: 0; padding: 10px 8px; text-align: center; cursor: pointer; margin-bottom: 0;"
+                @click="c.person && openPersonDetail(c.person.id)"
+              >
+                <el-avatar
+                  :size="56"
+                  :src="c.person?.profile_path ? imageUrl(c.person.profile_path, 'thumb') : undefined"
+                  style="margin-bottom: 6px;"
+                >
+                  <el-icon><User /></el-icon>
+                </el-avatar>
+                <div style="font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                  {{ c.person?.name || '-' }}
+                </div>
+                <div class="muted" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                  {{ c.character_name || creditLabel(c.credit_type) }}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Physical Sources & Streams -->
+          <div v-if="detail.sources && detail.sources.length > 0" style="margin-top: 18px;">
+            <h4 style="margin: 0 0 10px; display: flex; align-items: center; gap: 6px;">
+              <el-icon><Film /></el-icon>
+              <span>媒体源文件与流信息 ({{ detail.sources.length }})</span>
+            </h4>
+            <el-table :data="detail.sources" size="small">
+              <el-table-column label="文件路径" min-width="220">
+                <template #default="{ row }">
+                  <div class="mono">{{ row.rel_path }}</div>
+                  <div v-if="row.streams && row.streams.length > 0" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;">
+                    <el-tag
+                      v-for="st in row.streams"
+                      :key="st.id"
+                      size="small"
+                      :type="st.is_external ? 'warning' : 'info'"
+                    >
+                      {{ st.stream_type }}: {{ st.codec }}{{ st.language ? ` (${st.language})` : '' }}{{ st.is_external ? ' [外挂]' : '' }}
+                    </el-tag>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="类型 / 角色" width="130">
+                <template #default="{ row }">
+                  <el-tag size="small">{{ row.source_type }}</el-tag>
+                  <el-tag size="small" :type="row.source_role === 'main' ? 'success' : 'info'" style="margin-left: 4px;">
+                    {{ row.source_role }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="规格" width="160">
+                <template #default="{ row }">
+                  <span v-if="row.width > 0">{{ row.width }}×{{ row.height }} {{ row.video_codec }} {{ row.hdr_type }}</span>
+                  <span v-else class="muted">未探测</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="体积" width="90" align="right">
+                <template #default="{ row }">{{ formatBytes(row.file_size) }}</template>
+              </el-table-column>
+            </el-table>
+          </div>
+
+          <!-- Series Seasons & Episodes -->
+          <div v-if="detail.item.item_type === 'series' && detail.children && detail.children.length > 0" style="margin-top: 18px;">
+            <h4 style="margin: 0 0 10px;">分季与剧集</h4>
+            <el-collapse>
+              <el-collapse-item v-for="season in detail.children" :key="season.id" :title="`${season.title}（第 ${season.season_number} 季）`">
+                <el-table :data="seasonChildren[season.id] || []" size="small" empty-text="加载剧集中…">
+                  <el-table-column label="集" width="70">
+                    <template #default="{ row }">E{{ String(row.episode_number).padStart(2, '0') }}</template>
+                  </el-table-column>
+                  <el-table-column prop="title" label="标题" min-width="180" />
+                  <el-table-column prop="release_date" label="播出日期" width="110" />
+                  <el-table-column label="操作" width="100" align="right">
+                    <template #default="{ row }">
+                      <el-button text bg size="small" @click="openDetail(row)">查看源</el-button>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </el-collapse-item>
+            </el-collapse>
+          </div>
+        </template>
+      </div>
+    </el-drawer>
+
+    <!-- Person Detail Dialog -->
+    <el-dialog v-model="personDialogVisible" title="演职员详情" width="680px">
+      <div v-loading="personLoading" style="min-height: 160px;">
+        <template v-if="activePerson">
+          <div style="display: flex; gap: 18px; align-items: flex-start; margin-bottom: 16px;">
+            <el-avatar
+              :size="88"
+              :src="activePerson.profile_path ? imageUrl(activePerson.profile_path, 'medium') : undefined"
+              style="flex-shrink: 0;"
+            >
+              <el-icon :size="36"><User /></el-icon>
+            </el-avatar>
+            <div style="flex: 1;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                <div>
+                  <h3 style="margin: 0;">{{ activePerson.name }}</h3>
+                  <div class="muted">
+                    {{ activePerson.original_name || '-' }} · TMDB #{{ activePerson.tmdb_person_id }}
+                  </div>
+                </div>
+                <el-button size="small" type="primary" :icon="Refresh" :loading="personRefreshing" @click="refreshPersonInfo">
+                  同步 TMDB 资料
+                </el-button>
+              </div>
+              <div class="muted" style="margin-top: 6px;">
+                出生日期：{{ activePerson.birthday || '未知' }} · 出生地：{{ activePerson.place_of_birth || '未知' }}
+              </div>
+              <p style="margin: 8px 0 0; font-size: 13px; color: #cbd5e1; max-height: 120px; overflow-y: auto;">
+                {{ activePerson.biography || '暂无个人简介，可点击右上角「同步 TMDB 资料」拉取完整信息' }}
+              </p>
+            </div>
+          </div>
+
+          <h4 style="margin: 0 0 10px;">库内参演作品 ({{ personWorks.length }})</h4>
+          <el-table :data="personWorks" size="small" max-height="240" empty-text="当前权限范围内暂无关联作品">
+            <el-table-column label="海报" width="60">
+              <template #default="{ row }">
+                <el-image
+                  v-if="row.poster_path"
+                  :src="imageUrl(row.poster_path, 'thumb')"
+                  fit="cover"
+                  style="width: 36px; height: 52px; border-radius: 4px;"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column prop="title" label="标题" min-width="180" />
+            <el-table-column prop="year" label="年份" width="80" />
+            <el-table-column label="操作" width="90" align="right">
+              <template #default="{ row }">
+                <el-button text bg size="small" @click="personDialogVisible = false; openDetail(row)">查看</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </template>
+      </div>
+    </el-dialog>
+
+    <!-- Reidentify TMDB Dialog -->
+    <el-dialog :model-value="Boolean(activeItem)" :title="`重新匹配 TMDB：${activeItem?.title || ''}`" width="720px" @close="activeItem = null">
+      <div style="display: flex; gap: 10px; margin-bottom: 14px;">
+        <el-select v-model="tmdbType" style="width: 130px;">
+          <el-option label="电影" value="movie" />
+          <el-option label="剧集 / 动漫" value="tv" />
+        </el-select>
+        <el-input v-model="tmdbQuery" placeholder="输入关键词" style="flex: 1;" @keyup.enter="doTMDBSearch" />
+        <el-input-number v-model="tmdbYear" placeholder="年份" :controls="false" style="width: 100px;" />
+        <el-button type="primary" :loading="searching" @click="doTMDBSearch">搜索 TMDB</el-button>
+      </div>
+
+      <el-table :data="tmdbResults" empty-text="输入片名并点击「搜索 TMDB」" max-height="360">
+        <el-table-column label="海报" width="70">
+          <template #default="{ row }">
+            <el-image
+              v-if="row.poster_path"
+              :src="tmdbPreviewUrl(row.poster_path)"
+              fit="cover"
+              style="width: 44px; height: 64px; border-radius: 4px;"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column label="标题" min-width="240">
+          <template #default="{ row }">
+            <div style="font-weight: 600;">{{ row.title }} <span class="muted">({{ row.year || '-' }})</span></div>
+            <div class="muted">{{ row.original_title }}</div>
+            <div class="muted" style="display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">
+              {{ row.overview }}
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="tmdb_id" label="TMDB ID" width="100" />
+        <el-table-column label="操作" width="110" align="right">
+          <template #default="{ row }">
+            <el-button type="primary" text bg size="small" @click="bindTMDB(row.tmdb_id)">绑定此条目</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+
+    <!-- Manual Edit Dialog -->
+    <el-dialog :model-value="Boolean(editItem)" :title="`编辑元数据：${editItem?.title || ''}`" width="620px" @close="editItem = null">
+      <el-form label-position="top">
+        <el-form-item label="标题">
+          <el-input v-model="editForm.title" />
+        </el-form-item>
+        <el-form-item label="原标题">
+          <el-input v-model="editForm.original_title" />
+        </el-form-item>
+        <el-row :gutter="12">
+          <el-col :span="10">
+            <el-form-item label="年份">
+              <el-input-number v-model="editForm.year" :min="0" style="width: 100%;" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="14">
+            <el-form-item label="发行日期">
+              <el-input v-model="editForm.release_date" placeholder="YYYY-MM-DD" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item label="简介">
+          <el-input v-model="editForm.overview" type="textarea" :rows="4" />
+        </el-form-item>
+        <el-form-item label="自定义封面">
+          <div style="display: flex; align-items: center; gap: 14px;">
+            <el-image
+              v-if="editItem?.poster_path"
+              :src="imageUrl(editItem.poster_path, 'thumb')"
+              fit="cover"
+              style="width: 48px; height: 68px; border-radius: 6px;"
+            />
+            <label style="cursor: pointer;">
+              <input type="file" accept="image/*" style="display: none;" @change="onPosterFileChange" />
+              <span class="el-button el-button--small">上传封面图片</span>
+            </label>
+          </div>
+        </el-form-item>
+        <el-form-item label="锁定字段（定时重扫时不覆盖已勾选字段）">
+          <el-checkbox-group v-model="editForm.locked_fields">
+            <el-checkbox v-for="opt in lockOptions" :key="opt.key" :value="opt.key" border size="small">
+              {{ opt.label }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editItem = null">取消</el-button>
+        <el-button type="primary" @click="saveEdit">保存并应用锁定</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>

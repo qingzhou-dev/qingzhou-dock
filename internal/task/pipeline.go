@@ -1,0 +1,804 @@
+package task
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/parser"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/probe"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/repository"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/scanner"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/scraper"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/storage"
+)
+
+func (m *Manager) executeLibraryScan(ctx context.Context, taskID, libraryID int64) error {
+	lib, err := m.store.GetLibrary(ctx, libraryID)
+	if err != nil {
+		return err
+	}
+	mount, err := m.store.GetMount(ctx, lib.MountID)
+	if err != nil {
+		return err
+	}
+	drv, err := storage.NewDriver(*mount)
+	if err != nil {
+		return err
+	}
+
+	discovered, err := scanner.Scan(ctx, drv, lib.RootPaths)
+	if err != nil {
+		return err
+	}
+
+	// Process main sources before extras/samples/trailers so same-dir extras attach cleanly.
+	sort.SliceStable(discovered, func(i, j int) bool {
+		ri := discovered[i].SourceRole == model.RoleMain
+		rj := discovered[j].SourceRole == model.RoleMain
+		if ri != rj {
+			return ri
+		}
+		return discovered[i].RelPath < discovered[j].RelPath
+	})
+
+	activePaths := make(map[string]bool, len(discovered))
+	for _, d := range discovered {
+		activePaths[d.RelPath] = true
+	}
+	if err := m.store.MarkLibrarySourcesMissing(ctx, libraryID, activePaths); err != nil {
+		return err
+	}
+
+	total := len(discovered)
+	processed, matched, unmatched := 0, 0, 0
+	seriesCache := make(map[string]*model.MediaItem)
+	seasonCache := make(map[string]*scraper.SeasonDetails)
+
+	_ = m.store.UpdateTaskProgress(ctx, taskID, total, 0, 0, 0)
+
+	for _, src := range discovered {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		isMatched, err := m.processDiscoveredSource(ctx, lib, drv, src, seriesCache, seasonCache)
+		if err == nil {
+			if isMatched {
+				matched++
+			} else {
+				unmatched++
+			}
+		}
+		processed++
+		if processed%5 == 0 || processed == total {
+			_ = m.store.UpdateTaskProgress(ctx, taskID, total, processed, matched, unmatched)
+			if t, gErr := m.store.GetScanTask(ctx, taskID); gErr == nil {
+				m.broadcast("task_progress", t)
+			}
+		}
+	}
+	return nil
+}
+
+func (m *Manager) processDiscoveredSource(
+	ctx context.Context,
+	lib *model.Library,
+	drv storage.Driver,
+	src scanner.DiscoveredSource,
+	seriesCache map[string]*model.MediaItem,
+	seasonCache map[string]*scraper.SeasonDetails,
+) (bool, error) {
+	existing, err := m.store.FindSourceByMountPath(ctx, lib.MountID, src.RelPath)
+	if err == nil && existing != nil {
+		if existing.FileSize == src.FileSize && existing.MtimeUnix == src.MtimeUnix && existing.Fingerprint == src.Fingerprint && existing.ProbedAt != nil {
+			item, iErr := m.store.GetMediaItem(ctx, existing.MediaItemID)
+			if iErr == nil && item.MatchStatus != model.MatchUnmatched {
+				if existing.IsMissing {
+					existing.IsMissing = false
+					_, _ = m.store.UpsertMediaSource(ctx, existing)
+				}
+				return item.MatchStatus != model.MatchUnmatched, nil
+			}
+		}
+	}
+
+	// Check fingerprint relocation for moved/renamed files.
+	if existing == nil && src.Fingerprint != "" {
+		if relocated, rErr := m.store.FindRelocatableSourceByFingerprint(ctx, lib.MountID, src.Fingerprint); rErr == nil {
+			relocated.RelPath = src.RelPath
+			relocated.MtimeUnix = src.MtimeUnix
+			relocated.IsMissing = false
+			relocated.BDMVFiles = src.BDMVFiles
+			if _, uErr := m.store.UpsertMediaSource(ctx, relocated); uErr == nil {
+				_ = m.syncExternalSubtitlesOnly(ctx, relocated.ID, src.ExternalSubtitles)
+				item, _ := m.store.GetMediaItem(ctx, relocated.MediaItemID)
+				return item != nil && item.MatchStatus != model.MatchUnmatched, nil
+			}
+		}
+	}
+
+	parsed := parser.Parse(lib.MediaType, src.RelPath)
+	var item *model.MediaItem
+
+	if lib.MediaType == model.MediaTypeMovie {
+		item, err = m.resolveMovieItem(ctx, lib, src, parsed)
+	} else {
+		item, err = m.resolveEpisodeItem(ctx, lib, src, parsed, seriesCache, seasonCache)
+	}
+	if err != nil {
+		return false, err
+	}
+
+	var srcRecord model.MediaSource
+	if existing != nil {
+		srcRecord = *existing
+	}
+	srcRecord.MediaItemID = item.ID
+	srcRecord.MountID = lib.MountID
+	srcRecord.RelPath = src.RelPath
+	srcRecord.SourceType = src.SourceType
+	srcRecord.SourceRole = src.SourceRole
+	srcRecord.Edition = parsed.Edition
+	srcRecord.FileSize = src.FileSize
+	srcRecord.Fingerprint = src.Fingerprint
+	srcRecord.MtimeUnix = src.MtimeUnix
+	srcRecord.BDMVFiles = src.BDMVFiles
+	srcRecord.IsMissing = false
+
+	var streams []model.MediaStream
+	if src.SourceType == model.SourceFile && m.prober != nil && m.prober.Available() {
+		if localPath, ok := drv.LocalPath(src.RelPath); ok {
+			if pRes, pErr := m.prober.Probe(ctx, localPath); pErr == nil {
+				now := time.Now().UTC()
+				srcRecord.Container = pRes.Container
+				srcRecord.DurationSec = pRes.DurationSec
+				srcRecord.Bitrate = pRes.Bitrate
+				srcRecord.Width = pRes.Width
+				srcRecord.Height = pRes.Height
+				srcRecord.VideoCodec = pRes.VideoCodec
+				srcRecord.HDRType = pRes.HDRType
+				srcRecord.ProbedAt = &now
+				streams = append(streams, pRes.Streams...)
+			}
+		}
+	}
+
+	for _, extSub := range src.ExternalSubtitles {
+		streams = append(streams, model.MediaStream{
+			StreamIndex: len(streams),
+			StreamType:  model.StreamSubtitle,
+			Codec:       extSub.Codec,
+			Language:    extSub.Language,
+			Title:       extSub.Title,
+			IsExternal:  true,
+			RelPath:     extSub.RelPath,
+		})
+	}
+
+	savedSrc, err := m.store.UpsertMediaSource(ctx, &srcRecord)
+	if err != nil {
+		return false, err
+	}
+	if err := m.store.ReplaceSourceStreams(ctx, savedSrc.ID, streams); err != nil {
+		return false, err
+	}
+
+	// If no TMDB poster was scraped (e.g. personal video / unmatched), capture a representative video frame.
+	if item.PosterPath == "" && src.SourceType == model.SourceFile && src.SourceRole == model.RoleMain {
+		m.tryExtractFramePoster(ctx, drv, item, savedSrc)
+	}
+
+	return item.MatchStatus != model.MatchUnmatched, nil
+}
+
+func (m *Manager) resolveMovieItem(ctx context.Context, lib *model.Library, src scanner.DiscoveredSource, parsed parser.ParsedMedia) (*model.MediaItem, error) {
+	// Attach extra/sample/trailer or same-dir versions to existing main movie item in the same folder.
+	if src.DirRel != "" {
+		if mainItemID, err := m.store.FindSameDirMainItemID(ctx, lib.ID, lib.MountID, src.DirRel); err == nil {
+			return m.store.GetMediaItem(ctx, mainItemID)
+		}
+	}
+
+	var matchedTMDBID *int64
+	initialStatus := model.MatchLocal
+
+	if parsed.TMDBID != nil {
+		matchedTMDBID = parsed.TMDBID
+	} else if parsed.Title != "" {
+		results, err := m.tmdb.SearchMovie(ctx, parsed.Title, parsed.Year)
+		if err == nil && len(results) > 0 {
+			best := pickBestSearchResult(results, parsed.Title, parsed.Year)
+			if best != nil {
+				matchedTMDBID = &best.TMDBID
+			} else {
+				// Candidates exist on TMDB but confidence is too low -> queue for manual confirmation.
+				initialStatus = model.MatchUnmatched
+			}
+		}
+	}
+
+	if matchedTMDBID != nil {
+		if existing, err := m.store.FindMediaItemByTMDB(ctx, lib.ID, model.ItemMovie, *matchedTMDBID); err == nil {
+			return existing, nil
+		}
+		if details, err := m.tmdb.GetMovie(ctx, *matchedTMDBID); err == nil {
+			return m.createOrUpdateMovieFromTMDB(ctx, lib.ID, 0, details, model.MatchMatched)
+		}
+		initialStatus = model.MatchUnmatched
+	}
+
+	fallbackTitle := parsed.Title
+	if fallbackTitle == "" {
+		fallbackTitle = strings.TrimSuffix(src.Name, path.Ext(src.Name))
+	}
+	return m.store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID:   lib.ID,
+		ItemType:    model.ItemMovie,
+		Title:       fallbackTitle,
+		Year:        parsed.Year,
+		MatchStatus: initialStatus,
+	})
+}
+
+func (m *Manager) resolveEpisodeItem(
+	ctx context.Context,
+	lib *model.Library,
+	src scanner.DiscoveredSource,
+	parsed parser.ParsedMedia,
+	seriesCache map[string]*model.MediaItem,
+	seasonCache map[string]*scraper.SeasonDetails,
+) (*model.MediaItem, error) {
+	cacheKey := fmt.Sprintf("%d:%s:%d", lib.ID, strings.ToLower(parsed.Title), parsed.Year)
+	if parsed.TMDBID != nil {
+		cacheKey = fmt.Sprintf("%d:tmdb:%d", lib.ID, *parsed.TMDBID)
+	}
+
+	series, ok := seriesCache[cacheKey]
+	if !ok {
+		var err error
+		series, err = m.findOrCreateSeries(ctx, lib, src, parsed)
+		if err != nil {
+			return nil, err
+		}
+		seriesCache[cacheKey] = series
+	}
+
+	seasonNum := parsed.Season
+	if seasonNum <= 0 && !parsed.HasSeason {
+		seasonNum = 1
+	}
+	epNum := parsed.Episode
+
+	// Fetch season details from TMDB once per series+season during scan.
+	var seasonDetails *scraper.SeasonDetails
+	if series.TMDBID != nil {
+		sKey := fmt.Sprintf("%d:%d", *series.TMDBID, seasonNum)
+		if cached, ok := seasonCache[sKey]; ok {
+			seasonDetails = cached
+		} else if sd, err := m.tmdb.GetSeason(ctx, *series.TMDBID, seasonNum); err == nil {
+			seasonCache[sKey] = sd
+			seasonDetails = sd
+		}
+	}
+
+	seasonItem, err := m.store.FindChildItemByNumber(ctx, series.ID, model.ItemSeason, seasonNum, 0)
+	if errors.Is(err, repository.ErrNotFound) {
+		sTitle := fmt.Sprintf("第 %d 季", seasonNum)
+		if seasonNum == 0 {
+			sTitle = "特典 / Specials"
+		}
+		sOverview := ""
+		sAirDate := ""
+		var sTMDB *int64
+		sPoster := ""
+		if seasonDetails != nil {
+			if seasonDetails.Title != "" {
+				sTitle = seasonDetails.Title
+			}
+			sOverview = seasonDetails.Overview
+			sAirDate = seasonDetails.AirDate
+			if seasonDetails.TMDBID > 0 {
+				v := seasonDetails.TMDBID
+				sTMDB = &v
+			}
+			sPoster = m.cacheTMDBImage(ctx, "posters", fmt.Sprintf("season_%d_%d", *series.TMDBID, seasonNum), seasonDetails.PosterPath)
+		}
+		seasonItem, err = m.store.CreateMediaItem(ctx, &model.MediaItem{
+			LibraryID:    lib.ID,
+			ItemType:     model.ItemSeason,
+			ParentID:     &series.ID,
+			SeasonNumber: seasonNum,
+			Title:        sTitle,
+			Overview:     sOverview,
+			ReleaseDate:  sAirDate,
+			TMDBID:       sTMDB,
+			PosterPath:   sPoster,
+			MatchStatus:  series.MatchStatus,
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	epItem, err := m.store.FindChildItemByNumber(ctx, seasonItem.ID, model.ItemEpisode, seasonNum, epNum)
+	if err == nil {
+		return epItem, nil
+	}
+
+	epTitle := fmt.Sprintf("第 %d 集", epNum)
+	if epNum == 0 {
+		epTitle = strings.TrimSuffix(src.Name, path.Ext(src.Name))
+	}
+	epOverview, epAirDate, epStill := "", "", ""
+	epRuntime := 0
+	var epRating float64
+	var epTMDB *int64
+
+	if seasonDetails != nil && epNum > 0 {
+		for _, ep := range seasonDetails.Episodes {
+			if ep.EpisodeNumber == epNum {
+				if ep.Title != "" {
+					epTitle = ep.Title
+				}
+				epOverview = ep.Overview
+				epAirDate = ep.AirDate
+				epRuntime = ep.RuntimeSec
+				epRating = ep.Rating
+				if ep.TMDBID > 0 {
+					v := ep.TMDBID
+					epTMDB = &v
+				}
+				epStill = m.cacheTMDBImage(ctx, "stills", fmt.Sprintf("ep_%d_%d_%d", *series.TMDBID, seasonNum, epNum), ep.StillPath)
+				break
+			}
+		}
+	}
+
+	return m.store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID:     lib.ID,
+		ItemType:      model.ItemEpisode,
+		ParentID:      &seasonItem.ID,
+		SeasonNumber:  seasonNum,
+		EpisodeNumber: epNum,
+		Title:         epTitle,
+		Overview:      epOverview,
+		ReleaseDate:   epAirDate,
+		RuntimeSec:    epRuntime,
+		Rating:        epRating,
+		TMDBID:        epTMDB,
+		PosterPath:    epStill,
+		MatchStatus:   series.MatchStatus,
+	})
+}
+
+func (m *Manager) findOrCreateSeries(ctx context.Context, lib *model.Library, src scanner.DiscoveredSource, parsed parser.ParsedMedia) (*model.MediaItem, error) {
+	var matchedTMDBID *int64
+	initialStatus := model.MatchLocal
+
+	if parsed.TMDBID != nil {
+		matchedTMDBID = parsed.TMDBID
+	} else if parsed.Title != "" {
+		results, err := m.tmdb.SearchTV(ctx, parsed.Title, parsed.Year)
+		if err == nil && len(results) > 0 {
+			best := pickBestSearchResult(results, parsed.Title, parsed.Year)
+			if best != nil {
+				matchedTMDBID = &best.TMDBID
+			} else {
+				initialStatus = model.MatchUnmatched
+			}
+		}
+	}
+
+	if matchedTMDBID != nil {
+		if existing, err := m.store.FindMediaItemByTMDB(ctx, lib.ID, model.ItemSeries, *matchedTMDBID); err == nil {
+			return existing, nil
+		}
+		if details, err := m.tmdb.GetSeries(ctx, *matchedTMDBID); err == nil {
+			return m.createOrUpdateSeriesFromTMDB(ctx, lib.ID, 0, details, model.MatchMatched)
+		}
+		initialStatus = model.MatchUnmatched
+	}
+
+	fallbackTitle := parsed.Title
+	if fallbackTitle == "" {
+		fallbackTitle = strings.TrimSuffix(src.Name, path.Ext(src.Name))
+	}
+	if existing, err := m.store.FindUnmatchedSeriesByTitle(ctx, lib.ID, fallbackTitle); err == nil {
+		return existing, nil
+	}
+	return m.store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID:   lib.ID,
+		ItemType:    model.ItemSeries,
+		Title:       fallbackTitle,
+		Year:        parsed.Year,
+		MatchStatus: initialStatus,
+	})
+}
+
+// ReidentifyItem binds an existing media item (movie or series) to a specific TMDB ID and refreshes metadata.
+func (m *Manager) ReidentifyItem(ctx context.Context, itemID, tmdbID int64) (*model.MediaItem, error) {
+	item, err := m.store.GetMediaItem(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	switch item.ItemType {
+	case model.ItemMovie:
+		details, err := m.tmdb.GetMovie(ctx, tmdbID)
+		if err != nil {
+			return nil, err
+		}
+		return m.createOrUpdateMovieFromTMDB(ctx, item.LibraryID, item.ID, details, model.MatchManual)
+	case model.ItemSeries:
+		details, err := m.tmdb.GetSeries(ctx, tmdbID)
+		if err != nil {
+			return nil, err
+		}
+		updated, err := m.createOrUpdateSeriesFromTMDB(ctx, item.LibraryID, item.ID, details, model.MatchManual)
+		if err != nil {
+			return nil, err
+		}
+		_ = m.refreshSeriesChildrenMetadata(ctx, updated)
+		return updated, nil
+	default:
+		return nil, fmt.Errorf("reidentify is only supported on movie or series items, got %q", item.ItemType)
+	}
+}
+
+// MarkItemLocal marks an item (and its children for a series) as local media without TMDB matching,
+// and captures a video frame as poster if none exists yet.
+func (m *Manager) MarkItemLocal(ctx context.Context, itemID int64) (*model.MediaItem, error) {
+	if err := m.store.SetMediaItemMatchStatus(ctx, itemID, model.MatchLocal); err != nil {
+		return nil, err
+	}
+	detail, err := m.store.GetItemDetail(ctx, 0, itemID)
+	if err != nil {
+		return nil, err
+	}
+	if detail.Item.PosterPath == "" && len(detail.Sources) > 0 {
+		for _, src := range detail.Sources {
+			if src.SourceType == model.SourceFile && !src.IsMissing {
+				if mount, mErr := m.store.GetMount(ctx, src.MountID); mErr == nil {
+					if drv, dErr := storage.NewDriver(*mount); dErr == nil {
+						m.tryExtractFramePoster(ctx, drv, &detail.Item, &src.MediaSource)
+						break
+					}
+				}
+			}
+		}
+	}
+	return m.store.GetMediaItem(ctx, itemID)
+}
+
+func (m *Manager) tryExtractFramePoster(ctx context.Context, drv storage.Driver, item *model.MediaItem, src *model.MediaSource) {
+	if m.frameExtractor == nil || !m.frameExtractor.Available() || m.imgCache == nil {
+		return
+	}
+	localPath, ok := drv.LocalPath(src.RelPath)
+	if !ok {
+		return
+	}
+	seekSec := probe.PickFrameTimestamp(src.DurationSec)
+	frameBytes, err := m.frameExtractor.ExtractFrame(ctx, localPath, seekSec)
+	if err != nil {
+		return
+	}
+
+	category := "posters"
+	key := fmt.Sprintf("frame_%d", item.ID)
+	if item.ItemType == model.ItemEpisode {
+		category = "stills"
+	}
+	relKey, err := m.imgCache.SaveBytes(category, key, frameBytes)
+	if err != nil {
+		return
+	}
+	_ = m.store.SetMediaItemPoster(ctx, item.ID, relKey, false)
+	item.PosterPath = relKey
+
+	// Also propagate frame poster up to a local parent series if it doesn't have a poster yet.
+	if item.ItemType == model.ItemEpisode && item.ParentID != nil {
+		if season, sErr := m.store.GetMediaItem(ctx, *item.ParentID); sErr == nil && season.ParentID != nil {
+			if series, srErr := m.store.GetMediaItem(ctx, *season.ParentID); srErr == nil && series.PosterPath == "" && series.MatchStatus == model.MatchLocal {
+				_ = m.store.SetMediaItemPoster(ctx, series.ID, relKey, false)
+			}
+		}
+	}
+}
+
+// RefreshPerson fetches full biography, birthday, birthplace, and avatar for a person from TMDB.
+func (m *Manager) RefreshPerson(ctx context.Context, personID int64) (*model.Person, error) {
+	p, _, err := m.store.GetPersonDetail(ctx, personID, nil)
+	if err != nil {
+		return nil, err
+	}
+	details, err := m.tmdb.GetPerson(ctx, p.TMDBPersonID)
+	if err != nil {
+		return nil, err
+	}
+	profile := m.cacheTMDBImage(ctx, "persons", fmt.Sprintf("person_%d", details.TMDBPersonID), details.ProfilePath)
+	return m.store.UpsertPerson(ctx, &model.Person{
+		TMDBPersonID: details.TMDBPersonID,
+		Name:         details.Name,
+		ProfilePath:  profile,
+		Biography:    details.Biography,
+		Birthday:     details.Birthday,
+		PlaceOfBirth: details.PlaceOfBirth,
+	})
+}
+
+func (m *Manager) refreshSeriesChildrenMetadata(ctx context.Context, series *model.MediaItem) error {
+	if series.TMDBID == nil {
+		return nil
+	}
+	detail, err := m.store.GetItemDetail(ctx, 0, series.ID)
+	if err != nil {
+		return err
+	}
+	for _, season := range detail.Children {
+		sd, err := m.tmdb.GetSeason(ctx, *series.TMDBID, season.SeasonNumber)
+		if err != nil {
+			continue
+		}
+		sPoster := m.cacheTMDBImage(ctx, "posters", fmt.Sprintf("season_%d_%d", *series.TMDBID, season.SeasonNumber), sd.PosterPath)
+		_ = m.store.UpdateMediaItemMetadata(ctx, season.ID, &model.MediaItem{
+			Title:       sd.Title,
+			Overview:    sd.Overview,
+			ReleaseDate: sd.AirDate,
+			PosterPath:  sPoster,
+			MatchStatus: model.MatchManual,
+		})
+		sDetail, err := m.store.GetItemDetail(ctx, 0, season.ID)
+		if err != nil {
+			continue
+		}
+		epByNum := make(map[int]scraper.EpisodeDetails, len(sd.Episodes))
+		for _, ep := range sd.Episodes {
+			epByNum[ep.EpisodeNumber] = ep
+		}
+		for _, epItem := range sDetail.Children {
+			if epData, ok := epByNum[epItem.EpisodeNumber]; ok {
+				still := m.cacheTMDBImage(ctx, "stills", fmt.Sprintf("ep_%d_%d_%d", *series.TMDBID, season.SeasonNumber, epItem.EpisodeNumber), epData.StillPath)
+				_ = m.store.UpdateMediaItemMetadata(ctx, epItem.ID, &model.MediaItem{
+					Title:       epData.Title,
+					Overview:    epData.Overview,
+					ReleaseDate: epData.AirDate,
+					RuntimeSec:  epData.RuntimeSec,
+					Rating:      epData.Rating,
+					PosterPath:  still,
+					MatchStatus: model.MatchManual,
+				})
+			}
+		}
+	}
+	return nil
+}
+
+func (m *Manager) createOrUpdateMovieFromTMDB(ctx context.Context, libraryID, existingID int64, d *scraper.MovieDetails, status model.MatchStatus) (*model.MediaItem, error) {
+	poster := m.cacheTMDBImage(ctx, "posters", fmt.Sprintf("movie_%d", d.TMDBID), d.PosterPath)
+	backdrop := m.cacheTMDBImage(ctx, "backdrops", fmt.Sprintf("movie_%d", d.TMDBID), d.BackdropPath)
+	tmdbID := d.TMDBID
+
+	incoming := &model.MediaItem{
+		LibraryID:     libraryID,
+		ItemType:      model.ItemMovie,
+		Title:         d.Title,
+		OriginalTitle: d.OriginalTitle,
+		SortTitle:     d.Title,
+		Overview:      d.Overview,
+		Tagline:       d.Tagline,
+		ReleaseDate:   d.ReleaseDate,
+		Year:          d.Year,
+		RuntimeSec:    d.RuntimeSec,
+		Rating:        d.Rating,
+		TMDBID:        &tmdbID,
+		IMDBID:        d.IMDBID,
+		PosterPath:    poster,
+		BackdropPath:  backdrop,
+		MatchStatus:   status,
+	}
+
+	var saved *model.MediaItem
+	var err error
+	if existingID > 0 {
+		if err = m.store.UpdateMediaItemMetadata(ctx, existingID, incoming); err != nil {
+			return nil, err
+		}
+		saved, err = m.store.GetMediaItem(ctx, existingID)
+	} else {
+		saved, err = m.store.CreateMediaItem(ctx, incoming)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	m.syncGenresCreditsAndCollection(ctx, saved.ID, d.Genres, d.Credits, d.Collection)
+	return saved, nil
+}
+
+func (m *Manager) createOrUpdateSeriesFromTMDB(ctx context.Context, libraryID, existingID int64, d *scraper.SeriesDetails, status model.MatchStatus) (*model.MediaItem, error) {
+	poster := m.cacheTMDBImage(ctx, "posters", fmt.Sprintf("series_%d", d.TMDBID), d.PosterPath)
+	backdrop := m.cacheTMDBImage(ctx, "backdrops", fmt.Sprintf("series_%d", d.TMDBID), d.BackdropPath)
+	tmdbID := d.TMDBID
+
+	incoming := &model.MediaItem{
+		LibraryID:     libraryID,
+		ItemType:      model.ItemSeries,
+		Title:         d.Title,
+		OriginalTitle: d.OriginalTitle,
+		SortTitle:     d.Title,
+		Overview:      d.Overview,
+		Tagline:       d.Tagline,
+		ReleaseDate:   d.ReleaseDate,
+		Year:          d.Year,
+		Rating:        d.Rating,
+		TMDBID:        &tmdbID,
+		IMDBID:        d.IMDBID,
+		PosterPath:    poster,
+		BackdropPath:  backdrop,
+		MatchStatus:   status,
+	}
+
+	var saved *model.MediaItem
+	var err error
+	if existingID > 0 {
+		if err = m.store.UpdateMediaItemMetadata(ctx, existingID, incoming); err != nil {
+			return nil, err
+		}
+		saved, err = m.store.GetMediaItem(ctx, existingID)
+	} else {
+		saved, err = m.store.CreateMediaItem(ctx, incoming)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	m.syncGenresCreditsAndCollection(ctx, saved.ID, d.Genres, d.Credits, nil)
+	return saved, nil
+}
+
+func (m *Manager) syncGenresCreditsAndCollection(ctx context.Context, itemID int64, genres []scraper.GenreInfo, credits []scraper.CreditInfo, col *scraper.CollectionInfo) {
+	if len(genres) > 0 {
+		gModels := make([]model.Genre, 0, len(genres))
+		for _, g := range genres {
+			gid := g.TMDBGenreID
+			gModels = append(gModels, model.Genre{TMDBGenreID: &gid, Name: g.Name})
+		}
+		_ = m.store.SyncMediaGenres(ctx, itemID, gModels)
+	}
+
+	if len(credits) > 0 {
+		var creditModels []model.MediaCredit
+		for _, c := range credits {
+			profile := m.cacheTMDBImage(ctx, "persons", fmt.Sprintf("person_%d", c.TMDBPersonID), c.ProfilePath)
+			person, err := m.store.UpsertPerson(ctx, &model.Person{
+				TMDBPersonID: c.TMDBPersonID,
+				Name:         c.Name,
+				OriginalName: c.OriginalName,
+				ProfilePath:  profile,
+			})
+			if err != nil {
+				continue
+			}
+			creditModels = append(creditModels, model.MediaCredit{
+				MediaItemID:   itemID,
+				PersonID:      person.ID,
+				CreditType:    c.CreditType,
+				CharacterName: c.CharacterName,
+				SortOrder:     c.SortOrder,
+			})
+		}
+		_ = m.store.ReplaceMediaCredits(ctx, itemID, creditModels)
+	}
+
+	if col != nil && col.TMDBCollectionID > 0 {
+		cPoster := m.cacheTMDBImage(ctx, "collections", fmt.Sprintf("col_%d_poster", col.TMDBCollectionID), col.PosterPath)
+		cBackdrop := m.cacheTMDBImage(ctx, "collections", fmt.Sprintf("col_%d_backdrop", col.TMDBCollectionID), col.BackdropPath)
+		_ = m.store.UpsertCollectionAndLink(ctx, &model.Collection{
+			TMDBCollectionID: col.TMDBCollectionID,
+			Name:             col.Name,
+			Overview:         col.Overview,
+			PosterPath:       cPoster,
+			BackdropPath:     cBackdrop,
+		}, itemID, 0)
+	}
+}
+
+func (m *Manager) cacheTMDBImage(ctx context.Context, category, key, tmdbPath string) string {
+	if m.imgCache == nil || tmdbPath == "" {
+		return ""
+	}
+	rawURL := m.tmdb.ImageURL(tmdbPath, "original")
+	relKey, err := m.imgCache.EnsureDownloaded(ctx, m.tmdb.HTTPClient(), category, key, rawURL)
+	if err != nil {
+		return ""
+	}
+	return relKey
+}
+
+func (m *Manager) syncExternalSubtitlesOnly(ctx context.Context, sourceID int64, extSubs []scanner.ExternalSubtitle) error {
+	if len(extSubs) == 0 {
+		return nil
+	}
+	// Preserve existing embedded streams while refreshing external subtitles.
+	rows, err := m.store.DB().QueryContext(ctx, `
+		SELECT stream_index, stream_type, codec, language, title, channels, is_default
+		FROM media_streams WHERE source_id = ? AND is_external = 0
+	`, sourceID)
+	if err != nil {
+		return err
+	}
+	var streams []model.MediaStream
+	for rows.Next() {
+		var st model.MediaStream
+		var stype string
+		var def int
+		if err := rows.Scan(&st.StreamIndex, &stype, &st.Codec, &st.Language, &st.Title, &st.Channels, &def); err == nil {
+			st.StreamType = model.StreamType(stype)
+			st.IsDefault = def == 1
+			streams = append(streams, st)
+		}
+	}
+	rows.Close()
+
+	for _, s := range extSubs {
+		streams = append(streams, model.MediaStream{
+			StreamIndex: len(streams),
+			StreamType:  model.StreamSubtitle,
+			Codec:       s.Codec,
+			Language:    s.Language,
+			Title:       s.Title,
+			IsExternal:  true,
+			RelPath:     s.RelPath,
+		})
+	}
+	return m.store.ReplaceSourceStreams(ctx, sourceID, streams)
+}
+
+func pickBestSearchResult(results []scraper.SearchResult, query string, year int) *scraper.SearchResult {
+	if len(results) == 0 {
+		return nil
+	}
+	qLower := strings.ToLower(strings.TrimSpace(query))
+	bestIdx := 0
+	bestScore := -1000
+
+	for i, r := range results {
+		score := 0
+		tLower := strings.ToLower(r.Title)
+		origLower := strings.ToLower(r.OriginalTitle)
+		if tLower == qLower || origLower == qLower {
+			score += 50
+		} else if strings.Contains(tLower, qLower) || strings.Contains(origLower, qLower) {
+			score += 20
+		}
+		if year > 0 && r.Year > 0 {
+			diff := year - r.Year
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff == 0 {
+				score += 40
+			} else if diff == 1 {
+				score += 20
+			} else {
+				score -= 20
+			}
+		}
+		// Prefer earlier TMDB popularity ordering slightly on ties.
+		score -= i
+		if score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+
+	if bestScore < 30 {
+		return nil
+	}
+	return &results[bestIdx]
+}

@@ -1,0 +1,18 @@
+# Binaries & build outputs
+/bin/
+/qingzhou-dock
+/web/dist/
+/web/node_modules/
+
+# Local runtime data & databases
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# OS & IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
