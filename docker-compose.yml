@@ -1,0 +1,26 @@
+services:
+  qingzhou-dock:
+    # 正式版使用 latest；如需体验 dev 分支开发镜像可改为 qingzhoudev/qingzhou-dock:dev
+    image: qingzhoudev/qingzhou-dock:latest
+    container_name: qingzhou-dock
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      TZ: Asia/Shanghai
+      QINGZHOU_HOST: 0.0.0.0
+      QINGZHOU_PORT: 8090
+      QINGZHOU_DATA_DIR: /data
+      # 可选：自定义 JWT 密钥（至少 32 位）；留空则在 /data/.jwt_secret 自动生成并持久化
+      # QINGZHOU_JWT_SECRET: change-me-to-a-random-32-char-secret
+    volumes:
+      # 持久化数据库、封面/演职员图片缓存与密钥文件
+      - ./data:/data
+      # 将宿主机/NAS 媒体目录只读挂载到容器内（在管理后台新增挂载时填写容器内路径 /media）
+      - ./media:/media:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
