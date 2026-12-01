@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"path"
 	"sort"
 	"strings"
@@ -210,9 +211,9 @@ func (m *Manager) resolveMovieItem(ctx context.Context, lib *model.Library, src 
 	if parsed.TMDBID != nil {
 		matchedTMDBID = parsed.TMDBID
 	} else if parsed.Title != "" {
-		results, err := m.tmdb.SearchMovie(ctx, parsed.Title, parsed.Year)
+		results, err := m.searchMovieForParsed(ctx, parsed, src.RelPath)
 		if err == nil && len(results) > 0 {
-			best := pickBestSearchResult(results, parsed.Title, parsed.Year)
+			best := pickBestSearchResult(results, parsed.Title, parsed.Year, parsed.Code != "")
 			if best != nil {
 				matchedTMDBID = &best.TMDBID
 			} else {
@@ -384,8 +385,10 @@ func (m *Manager) findOrCreateSeries(ctx context.Context, lib *model.Library, sr
 		matchedTMDBID = parsed.TMDBID
 	} else if parsed.Title != "" {
 		results, err := m.tmdb.SearchTV(ctx, parsed.Title, parsed.Year)
-		if err == nil && len(results) > 0 {
-			best := pickBestSearchResult(results, parsed.Title, parsed.Year)
+		if err != nil {
+			log.Printf("tmdb search tv failed (query=%q year=%d path=%s): %v", parsed.Title, parsed.Year, src.RelPath, err)
+		} else if len(results) > 0 {
+			best := pickBestSearchResult(results, parsed.Title, parsed.Year, false)
 			if best != nil {
 				matchedTMDBID = &best.TMDBID
 			} else {
@@ -759,7 +762,61 @@ func (m *Manager) syncExternalSubtitlesOnly(ctx context.Context, sourceID int64,
 	return m.store.ReplaceSourceStreams(ctx, sourceID, streams)
 }
 
-func pickBestSearchResult(results []scraper.SearchResult, query string, year int) *scraper.SearchResult {
+func (m *Manager) searchMovieForParsed(ctx context.Context, parsed parser.ParsedMedia, relPath string) ([]scraper.SearchResult, error) {
+	results, err := m.tmdb.SearchMovie(ctx, parsed.Title, parsed.Year)
+	if err != nil {
+		log.Printf("tmdb search movie failed (query=%q year=%d path=%s): %v", parsed.Title, parsed.Year, relPath, err)
+		return nil, err
+	}
+	if len(results) > 0 || parsed.Code == "" {
+		return results, nil
+	}
+
+	var fallbacks []string
+	if strings.HasPrefix(parsed.Code, "FC2-PPV-") {
+		digits := strings.TrimPrefix(parsed.Code, "FC2-PPV-")
+		fallbacks = []string{"FC2 " + digits, "FC2-" + digits}
+	} else {
+		fallbacks = []string{
+			strings.ReplaceAll(parsed.Code, "-", " "),
+			strings.ReplaceAll(parsed.Code, "-", ""),
+		}
+	}
+	for _, q := range fallbacks {
+		if q == "" || q == parsed.Title {
+			continue
+		}
+		res, fErr := m.tmdb.SearchMovie(ctx, q, 0)
+		if fErr != nil {
+			log.Printf("tmdb search movie fallback failed (query=%q path=%s): %v", q, relPath, fErr)
+			return nil, fErr
+		}
+		if len(res) > 0 {
+			return res, nil
+		}
+	}
+	return results, nil
+}
+
+func stripCodeSeparators(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "-", "")
+	s = strings.ReplaceAll(s, "_", "")
+	s = strings.ReplaceAll(s, " ", "")
+	return s
+}
+
+func codeMatchesNormalized(qLower, tLower, origLower string) bool {
+	qNorm := stripCodeSeparators(qLower)
+	if qNorm == "" {
+		return false
+	}
+	tNorm := stripCodeSeparators(tLower)
+	origNorm := stripCodeSeparators(origLower)
+	return strings.Contains(tNorm, qNorm) || strings.Contains(origNorm, qNorm)
+}
+
+func pickBestSearchResult(results []scraper.SearchResult, query string, year int, isCatalogCode bool) *scraper.SearchResult {
 	if len(results) == 0 {
 		return nil
 	}
@@ -773,6 +830,8 @@ func pickBestSearchResult(results []scraper.SearchResult, query string, year int
 		origLower := strings.ToLower(r.OriginalTitle)
 		if tLower == qLower || origLower == qLower {
 			score += 50
+		} else if isCatalogCode && codeMatchesNormalized(qLower, tLower, origLower) {
+			score += 45
 		} else if strings.Contains(tLower, qLower) || strings.Contains(origLower, qLower) {
 			score += 20
 		}

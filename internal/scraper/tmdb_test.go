@@ -109,3 +109,46 @@ func TestTMDBClientFallbackCreditsAndCollection(t *testing.T) {
 		t.Fatalf("expected bare host to normalize to %s, got %s", DefaultTMDBAPIBase, got)
 	}
 }
+
+func TestTMDBClientIncludeAdultParam(t *testing.T) {
+	var seenMovieAdult, seenTVAdult string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search/movie":
+			seenMovieAdult = r.URL.Query().Get("include_adult")
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		case "/search/tv":
+			seenTVAdult = r.URL.Query().Get("include_adult")
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewTMDBClient(TMDBConfig{
+		APIKey:       "test-key",
+		APIBaseURL:   srv.URL,
+		IncludeAdult: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SearchMovie(context.Background(), "ABP-123", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SearchTV(context.Background(), "ABP-123", 0); err != nil {
+		t.Fatal(err)
+	}
+	if seenMovieAdult != "true" || seenTVAdult != "true" {
+		t.Fatalf("expected include_adult=true, got movie=%q tv=%q", seenMovieAdult, seenTVAdult)
+	}
+
+	overrideFalse := false
+	if _, err := client.SearchMovieOpts(context.Background(), "Inception", 2010, &overrideFalse); err != nil {
+		t.Fatal(err)
+	}
+	if seenMovieAdult != "false" {
+		t.Fatalf("expected override include_adult=false, got %q", seenMovieAdult)
+	}
+}

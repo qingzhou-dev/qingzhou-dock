@@ -17,11 +17,28 @@ var (
 	cnSeasonRe    = regexp.MustCompile(`第\s*(\d{1,3})\s*季`)
 	seasonDirRe   = regexp.MustCompile(`(?i)^(?:season|series|s)[\s._-]*(\d{1,3})$|^specials$`)
 	pureEpTitleRe = regexp.MustCompile(`(?i)^(?:s\d+e\d+|ep?\d+|\d{1,4})$`)
+
+	fc2CodeRe      = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])fc2[-_\s]*(?:ppv[-_\s]*)?(\d{5,8})(?:$|[^a-z0-9])`)
+	heyzoCodeRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])heyzo[-_\s]*(\d{4})(?:$|[^a-z0-9])`)
+	tokyoHotCodeRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])tokyo[-_\s]*hot[-_\s]*([nk]\d{4})(?:$|[^a-z0-9])`)
+	datedCodeRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(carib|caribbeancom|1pon|1pondo|pacopacomama|muramura)[-_\s]*(\d{6})[-_](\d{3})(?:$|[^a-z0-9])`)
+	stdCodeRe      = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])([a-z]{2,6})[-_](\d{3,5})(?:[-_ ]?(?:c|ch|uc|u|hd|fhd|uhd|4k))?(?:$|[^a-z0-9])`)
+
+	nonCatalogPrefixes = map[string]bool{
+		"web": true, "dvd": true, "iso": true, "cd": true, "ep": true,
+		"pt": true, "part": true, "disc": true, "disk": true, "vol": true,
+		"track": true, "clip": true, "vid": true, "img": true, "mov": true,
+		"cam": true, "hd": true, "uhd": true, "fhd": true, "sdr": true,
+		"hdr": true, "avc": true, "hevc": true, "aac": true, "dts": true,
+		"ac": true, "mp": true, "fps": true, "sub": true, "dub": true,
+		"raw": true, "season": true, "series": true, "ver": true, "rev": true,
+	}
 )
 
 // ParsedMedia holds normalized title, release year, season/episode numbers, and optional explicit TMDB ID.
 type ParsedMedia struct {
 	Title      string
+	Code       string
 	Year       int
 	Season     int
 	HasSeason  bool
@@ -57,6 +74,19 @@ func Parse(mediaType model.MediaType, relPath string) ParsedMedia {
 		res = mergeAnime(&res, cleanedFile, dirHint, seasonFromDir)
 	default:
 		res = mergePTT(&res, cleanedFile, dirHint, seasonFromDir, mediaType)
+	}
+
+	// Preserve adult / JAV catalog codes (e.g. FC2-PPV-1234567, JUQ-2023, ABP-123-C) that ptt-go may strip or misread as years/resolutions.
+	if mediaType == model.MediaTypeMovie && res.TMDBID == nil {
+		code := ExtractAdultCode(stem)
+		if code == "" && dirHint != "" {
+			code = ExtractAdultCode(dirHint)
+		}
+		if code != "" {
+			res.Code = code
+			res.Title = code
+			res.Year = 0
+		}
 	}
 
 	if res.Season == 0 && seasonFromDir >= 0 {
@@ -229,4 +259,32 @@ func extractDirContext(normPath string) (seriesOrMovieDir string, seasonNum int)
 	}
 
 	return last, -1
+}
+
+// ExtractAdultCode extracts normalized JAV / catalog codes (e.g. "ABP-123", "FC2-PPV-1234567") from a filename or folder name.
+func ExtractAdultCode(raw string) string {
+	s := tmdbTagRe.ReplaceAllString(raw, " ")
+	if m := fc2CodeRe.FindStringSubmatch(s); len(m) == 2 {
+		return "FC2-PPV-" + m[1]
+	}
+	if m := heyzoCodeRe.FindStringSubmatch(s); len(m) == 2 {
+		return "HEYZO-" + m[1]
+	}
+	if m := tokyoHotCodeRe.FindStringSubmatch(s); len(m) == 2 {
+		return "TOKYO-HOT-" + strings.ToUpper(m[1])
+	}
+	if m := datedCodeRe.FindStringSubmatch(s); len(m) == 4 {
+		return strings.ToUpper(m[1]) + "-" + m[2] + "-" + m[3]
+	}
+	for _, m := range stdCodeRe.FindAllStringSubmatch(s, -1) {
+		if len(m) != 3 {
+			continue
+		}
+		prefix := strings.ToLower(m[1])
+		if nonCatalogPrefixes[prefix] {
+			continue
+		}
+		return strings.ToUpper(prefix) + "-" + m[2]
+	}
+	return ""
 }

@@ -32,6 +32,7 @@ type TMDBConfig struct {
 	ImageBaseURL    string
 	PrimaryLang     string
 	FallbackLang    string
+	IncludeAdult    bool
 	RequestsPerSec  int
 	RequestTimeout  time.Duration
 }
@@ -213,8 +214,29 @@ func (c *TMDBClient) HTTPClient() *http.Client {
 	return c.httpClient
 }
 
-// SearchMovie searches TMDB movies using primary language.
+func (c *TMDBClient) includeAdultValue(override *bool) string {
+	if override != nil {
+		if *override {
+			return "true"
+		}
+		return "false"
+	}
+	c.mu.RLock()
+	v := c.cfg.IncludeAdult
+	c.mu.RUnlock()
+	if v {
+		return "true"
+	}
+	return "false"
+}
+
+// SearchMovie searches TMDB movies using primary language and configured include_adult flag.
 func (c *TMDBClient) SearchMovie(ctx context.Context, query string, year int) ([]SearchResult, error) {
+	return c.SearchMovieOpts(ctx, query, year, nil)
+}
+
+// SearchMovieOpts searches TMDB movies with an optional per-request include_adult override.
+func (c *TMDBClient) SearchMovieOpts(ctx context.Context, query string, year int, includeAdult *bool) ([]SearchResult, error) {
 	c.mu.RLock()
 	lang := c.cfg.PrimaryLang
 	c.mu.RUnlock()
@@ -222,7 +244,7 @@ func (c *TMDBClient) SearchMovie(ctx context.Context, query string, year int) ([
 	params := url.Values{}
 	params.Set("query", query)
 	params.Set("language", lang)
-	params.Set("include_adult", "false")
+	params.Set("include_adult", c.includeAdultValue(includeAdult))
 	if year > 0 {
 		params.Set("year", strconv.Itoa(year))
 	}
@@ -269,8 +291,13 @@ func (c *TMDBClient) SearchMovie(ctx context.Context, query string, year int) ([
 	return out, nil
 }
 
-// SearchTV searches TMDB TV shows using primary language.
+// SearchTV searches TMDB TV shows using primary language and configured include_adult flag.
 func (c *TMDBClient) SearchTV(ctx context.Context, query string, year int) ([]SearchResult, error) {
+	return c.SearchTVOpts(ctx, query, year, nil)
+}
+
+// SearchTVOpts searches TMDB TV shows with an optional per-request include_adult override.
+func (c *TMDBClient) SearchTVOpts(ctx context.Context, query string, year int, includeAdult *bool) ([]SearchResult, error) {
 	c.mu.RLock()
 	lang := c.cfg.PrimaryLang
 	c.mu.RUnlock()
@@ -278,7 +305,7 @@ func (c *TMDBClient) SearchTV(ctx context.Context, query string, year int) ([]Se
 	params := url.Values{}
 	params.Set("query", query)
 	params.Set("language", lang)
-	params.Set("include_adult", "false")
+	params.Set("include_adult", c.includeAdultValue(includeAdult))
 	if year > 0 {
 		params.Set("first_air_date_year", strconv.Itoa(year))
 	}

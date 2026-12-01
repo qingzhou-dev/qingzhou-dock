@@ -153,6 +153,78 @@ func TestScanAndScrapePipelineWithMockTMDBAndRelocation(t *testing.T) {
 	var _ probe.FrameExtractor = (*stubFrameExtractor)(nil)
 }
 
+func TestAdultCodeScanAndIncludeAdultPropagation(t *testing.T) {
+	var seenIncludeAdult string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search/movie":
+			seenIncludeAdult = r.URL.Query().Get("include_adult")
+			q := r.URL.Query().Get("query")
+			if seenIncludeAdult != "true" {
+				_, _ = w.Write([]byte(`{"results":[]}`))
+				return
+			}
+			switch q {
+			case "FC2-PPV-1234567":
+				_, _ = w.Write([]byte(`{"results":[{"id":9001,"title":"FC2-PPV-1234567 サンプル作品","original_title":"FC2-PPV-1234567","release_date":"2024-01-10"}]}`))
+			case "JUQ 2023":
+				_, _ = w.Write([]byte(`{"results":[{"id":9002,"title":"JUQ2023 タイトル","original_title":"JUQ-2023","release_date":"2023-05-01"}]}`))
+			default:
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			}
+		case "/movie/9001":
+			_, _ = w.Write([]byte(`{"id":9001,"title":"FC2-PPV-1234567 サンプル作品","original_title":"FC2-PPV-1234567","release_date":"2024-01-10"}`))
+		case "/movie/9002":
+			_, _ = w.Write([]byte(`{"id":9002,"title":"JUQ2023 タイトル","original_title":"JUQ-2023","release_date":"2023-05-01"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	mediaRoot := filepath.Join(tmp, "adult")
+	_ = os.MkdirAll(mediaRoot, 0o755)
+	_ = os.WriteFile(filepath.Join(mediaRoot, "FC2-PPV-1234567.mp4"), []byte("fc2"), 0o644)
+	_ = os.WriteFile(filepath.Join(mediaRoot, "JUQ-2023.mp4"), []byte("juq"), 0o644)
+
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := repository.NewStore(db)
+	ctx := context.Background()
+	_ = store.SetSettings(ctx, map[string]string{
+		"tmdb_api_key":       "test-key",
+		"tmdb_api_base_url":  srv.URL,
+		"tmdb_include_adult": "true",
+	})
+
+	mount, _ := store.CreateMount(ctx, &model.StorageMount{Name: "adult", DriverType: model.DriverLocal, BasePath: mediaRoot})
+	lib, _ := store.CreateLibrary(ctx, &model.Library{Name: "Adult", MediaType: model.MediaTypeMovie, MountID: mount.ID, RootPaths: []string{""}})
+
+	tmdbClient, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := NewManager(store, tmdbClient, imgCache, nil, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	tk, err := mgr.EnqueueLibraryScan(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk.ID)
+
+	if seenIncludeAdult != "true" {
+		t.Fatalf("expected include_adult=true on TMDB request, got %q", seenIncludeAdult)
+	}
+	matchedItems, total, err := store.ListMediaItems(ctx, repository.ItemFilter{LibraryID: lib.ID, MatchStatus: string(model.MatchMatched)})
+	if err != nil || total != 2 {
+		t.Fatalf("expected 2 matched catalog items, got total=%d items=%+v err=%v", total, matchedItems, err)
+	}
+}
+
 func waitForTask(t *testing.T, store *repository.Store, taskID int64) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

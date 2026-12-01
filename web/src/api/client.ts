@@ -343,9 +343,10 @@ export const api = {
   },
   getPersonDetail: (id: number) => request<{ person: Person; items: MediaItem[] }>(`/api/v1/persons/${id}`),
   refreshPerson: (id: number) => request<Person>(`/api/v1/admin/persons/${id}/refresh`, { method: 'POST' }),
-  searchTMDB: (type: string, q: string, year = 0) => {
+  searchTMDB: (type: string, q: string, year = 0, includeAdult?: boolean) => {
     const params = new URLSearchParams({ type, q })
     if (year > 0) params.set('year', String(year))
+    if (typeof includeAdult === 'boolean') params.set('include_adult', String(includeAdult))
     return request<TMDBSearchResult[]>(`/api/v1/admin/tmdb/search?${params.toString()}`)
   },
   reidentifyItem: (id: number, tmdb_id: number) =>

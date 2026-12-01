@@ -9,6 +9,7 @@ const form = ref({
   tmdb_proxy_url: '',
   tmdb_api_base_url: 'https://api.themoviedb.org/3',
   tmdb_image_base_url: 'https://image.tmdb.org/t/p',
+  tmdb_include_adult: false,
   watched_threshold: '0.90',
 })
 
@@ -27,6 +28,7 @@ function applySettingsResponse(s: Record<string, string>) {
     tmdb_proxy_url: s.tmdb_proxy_url || '',
     tmdb_api_base_url: s.tmdb_api_base_url || 'https://api.themoviedb.org/3',
     tmdb_image_base_url: s.tmdb_image_base_url || 'https://image.tmdb.org/t/p',
+    tmdb_include_adult: s.tmdb_include_adult === 'true',
     watched_threshold: s.watched_threshold || '0.90',
   }
 }
@@ -47,6 +49,7 @@ async function save() {
       tmdb_proxy_url: form.value.tmdb_proxy_url,
       tmdb_api_base_url: form.value.tmdb_api_base_url,
       tmdb_image_base_url: form.value.tmdb_image_base_url,
+      tmdb_include_adult: form.value.tmdb_include_adult ? 'true' : 'false',
       watched_threshold: form.value.watched_threshold,
     }
     if (form.value.tmdb_api_key.trim()) {
@@ -155,6 +158,13 @@ async function testTMDB() {
 
         <el-form-item label="自动标记「已看」播放进度阈值（0.1 ~ 1.0）" style="max-width: 260px;">
           <el-input v-model="form.watched_threshold" />
+        </el-form-item>
+
+        <el-form-item label="成人内容检索">
+          <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <el-switch v-model="form.tmdb_include_adult" active-text="允许检索 TMDB 成人条目" />
+            <span class="muted">对应 TMDB include_adult 参数；注：TMDB 仅收录部分成人电影，未收录的商业番号将自动保留本地片名并截帧生成封面</span>
+          </div>
         </el-form-item>
 
         <div style="display: flex; gap: 10px; margin-top: 8px;">

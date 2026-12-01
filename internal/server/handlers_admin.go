@@ -215,9 +215,14 @@ func (s *Server) handleAdminSearchTMDB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	year := parseIntQuery(r, "year", 0)
+	var includeAdult *bool
+	if raw := strings.TrimSpace(r.URL.Query().Get("include_adult")); raw != "" {
+		b := strings.EqualFold(raw, "true") || raw == "1"
+		includeAdult = &b
+	}
 	mediaType := strings.ToLower(r.URL.Query().Get("type"))
 	if mediaType == "tv" || mediaType == "anime" {
-		res, err := s.tmdb.SearchTV(r.Context(), q, year)
+		res, err := s.tmdb.SearchTVOpts(r.Context(), q, year, includeAdult)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
@@ -225,7 +230,7 @@ func (s *Server) handleAdminSearchTMDB(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
-	res, err := s.tmdb.SearchMovie(r.Context(), q, year)
+	res, err := s.tmdb.SearchMovieOpts(r.Context(), q, year, includeAdult)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -705,6 +710,9 @@ func sanitizeSettingsForResponse(raw map[string]string) map[string]string {
 	} else {
 		out["tmdb_api_key_configured"] = "false"
 		out["tmdb_api_key_hint"] = ""
+	}
+	if strings.TrimSpace(out["tmdb_include_adult"]) == "" {
+		out["tmdb_include_adult"] = "false"
 	}
 	return out
 }

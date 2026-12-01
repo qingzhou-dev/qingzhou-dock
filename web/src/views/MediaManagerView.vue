@@ -36,6 +36,7 @@ const activeItem = ref<MediaItem | null>(null)
 const tmdbType = ref('movie')
 const tmdbQuery = ref('')
 const tmdbYear = ref<number | undefined>(undefined)
+const tmdbIncludeAdult = ref(false)
 const tmdbResults = ref<TMDBSearchResult[]>([])
 const searching = ref(false)
 
@@ -76,7 +77,15 @@ async function load() {
   }
 }
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  try {
+    const s = await api.getSettings()
+    tmdbIncludeAdult.value = s.tmdb_include_adult === 'true'
+  } catch {
+    // non-admin or settings unavailable
+  }
+})
 
 async function openDetail(item: MediaItem) {
   detailVisible.value = true
@@ -145,7 +154,7 @@ async function doTMDBSearch() {
   if (!tmdbQuery.value.trim()) return
   searching.value = true
   try {
-    tmdbResults.value = await api.searchTMDB(tmdbType.value, tmdbQuery.value, tmdbYear.value || 0)
+    tmdbResults.value = await api.searchTMDB(tmdbType.value, tmdbQuery.value, tmdbYear.value || 0, tmdbIncludeAdult.value)
   } catch (e: any) {
     ElMessage.error(e.message)
   } finally {
@@ -578,13 +587,14 @@ function creditLabel(t: string): string {
 
     <!-- Reidentify TMDB Dialog -->
     <el-dialog :model-value="Boolean(activeItem)" :title="`重新匹配 TMDB：${activeItem?.title || ''}`" width="720px" @close="activeItem = null">
-      <div style="display: flex; gap: 10px; margin-bottom: 14px;">
+      <div style="display: flex; gap: 10px; margin-bottom: 14px; align-items: center; flex-wrap: wrap;">
         <el-select v-model="tmdbType" style="width: 130px;">
           <el-option label="电影" value="movie" />
           <el-option label="剧集 / 动漫" value="tv" />
         </el-select>
-        <el-input v-model="tmdbQuery" placeholder="输入关键词" style="flex: 1;" @keyup.enter="doTMDBSearch" />
-        <el-input-number v-model="tmdbYear" placeholder="年份" :controls="false" style="width: 100px;" />
+        <el-input v-model="tmdbQuery" placeholder="输入关键词或番号" style="flex: 1; min-width: 180px;" @keyup.enter="doTMDBSearch" />
+        <el-input-number v-model="tmdbYear" placeholder="年份" :controls="false" style="width: 96px;" />
+        <el-checkbox v-model="tmdbIncludeAdult">包含成人内容</el-checkbox>
         <el-button type="primary" :loading="searching" @click="doTMDBSearch">搜索 TMDB</el-button>
       </div>
 

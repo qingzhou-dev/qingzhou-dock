@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 
 	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
@@ -119,6 +120,7 @@ func (m *Manager) ReloadTMDBConfig(ctx context.Context) error {
 		ImageBaseURL: settings["tmdb_image_base_url"],
 		PrimaryLang:  "zh-CN",
 		FallbackLang: "en-US",
+		IncludeAdult: strings.EqualFold(strings.TrimSpace(settings["tmdb_include_adult"]), "true"),
 	})
 }
 

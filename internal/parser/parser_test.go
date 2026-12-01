@@ -31,4 +31,23 @@ func TestParseMovieTVAnimeAndTags(t *testing.T) {
 	if cnEp.Title != "葬送的芙莉莲" || cnEp.Episode != 3 || cnEp.Season != 1 {
 		t.Fatalf("unexpected chinese episode parse: %+v", cnEp)
 	}
+
+	codes := []struct {
+		path string
+		want string
+	}{
+		{"ABP-123.mp4", "ABP-123"},
+		{"SSIS-456-C.mp4", "SSIS-456"},
+		{"hhd800.com@IPX-888.mkv", "IPX-888"},
+		{"JUQ-2023.mp4", "JUQ-2023"},
+		{"FC2-PPV-1234567.mp4", "FC2-PPV-1234567"},
+		{"[ThZu.Cc]HEYZO-1234.mp4", "HEYZO-1234"},
+		{"CARIB-010120-001.mp4", "CARIB-010120-001"},
+	}
+	for _, tc := range codes {
+		got := Parse(model.MediaTypeMovie, tc.path)
+		if got.Title != tc.want || got.Code != tc.want || got.Year != 0 {
+			t.Fatalf("code parse %q: got Title=%q Code=%q Year=%d, want %q", tc.path, got.Title, got.Code, got.Year, tc.want)
+		}
+	}
 }
