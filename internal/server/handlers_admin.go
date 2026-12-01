@@ -810,6 +810,78 @@ func (s *Server) handleAdminTestTMDB(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleAdminTestMetaTube(w http.ResponseWriter, r *http.Request) {
+	if s.metatube == nil {
+		writeError(w, http.StatusServiceUnavailable, "MetaTube 引擎未初始化")
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		q = "SONE-979"
+	}
+	results, statuses, err := s.metatube.TestConnection(r.Context(), q)
+	if err != nil {
+		s.recordAudit(r, nil, "settings", "settings.test_metatube", "metatube", "", "failed", fmt.Sprintf("q=%s, err=%s", q, err.Error()))
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	hits, errCount := 0, 0
+	for _, st := range statuses {
+		if st.Hits > 0 {
+			hits++
+		}
+		if st.Status == "error" {
+			errCount++
+		}
+	}
+	s.recordAudit(r, nil, "settings", "settings.test_metatube", "metatube", "", "success", fmt.Sprintf("q=%s, results=%d, hit_providers=%d, error_providers=%d", q, len(results), hits, errCount))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              len(results) > 0,
+		"query":           q,
+		"results":         len(results),
+		"providers_total": len(statuses),
+		"hit_providers":   hits,
+		"error_providers": errCount,
+		"providers":       statuses,
+	})
+}
+
+func (s *Server) handleAdminListMetaTubeLogs(w http.ResponseWriter, r *http.Request) {
+	if s.metatube == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":   false,
+			"proxy":     "(未初始化)",
+			"providers": []string{},
+			"items":     []scraper.MetaTubeLogEntry{},
+		})
+		return
+	}
+	limit := parseIntQuery(r, "limit", 200)
+	level := strings.TrimSpace(r.URL.Query().Get("level"))
+	items := s.metatube.ListLogs(limit, level)
+	if items == nil {
+		items = []scraper.MetaTubeLogEntry{}
+	}
+	enabled, proxyMasked, providers := s.metatube.StatusInfo()
+	if providers == nil {
+		providers = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":   enabled,
+		"proxy":     proxyMasked,
+		"providers": providers,
+		"items":     items,
+	})
+}
+
+func (s *Server) handleAdminClearMetaTubeLogs(w http.ResponseWriter, r *http.Request) {
+	if s.metatube != nil {
+		s.metatube.ClearLogs()
+	}
+	s.recordAudit(r, nil, "settings", "metatube.logs.clear", "metatube_logs", "", "success", "")
+	writeJSON(w, http.StatusOK, map[string]bool{"cleared": true})
+}
+
 func (s *Server) handleAdminListTasks(w http.ResponseWriter, r *http.Request) {
 	tasks, err := s.store.ListScanTasks(r.Context(), parseIntQuery(r, "limit", 50))
 	if err != nil {

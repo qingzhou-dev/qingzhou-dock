@@ -133,6 +133,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/api/v1/admin/tmdb/preview-image", s.handleAdminPreviewTMDBImage)
 			r.Get("/api/v1/admin/metatube/search", s.handleAdminSearchMetaTube)
 			r.Get("/api/v1/admin/metatube/preview-image", s.handleAdminPreviewMetaTubeImage)
+			r.Get("/api/v1/admin/metatube/logs", s.handleAdminListMetaTubeLogs)
+			r.Delete("/api/v1/admin/metatube/logs", s.handleAdminClearMetaTubeLogs)
 			r.Post("/api/v1/admin/items/{id}/reidentify", s.handleAdminReidentifyItem)
 			r.Post("/api/v1/admin/items/{id}/mark-local", s.handleAdminMarkItemLocal)
 			r.Post("/api/v1/admin/items/{id}/poster", s.handleAdminUploadItemPoster)
@@ -153,6 +155,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/api/v1/admin/settings", s.handleAdminGetSettings)
 			r.Put("/api/v1/admin/settings", s.handleAdminUpdateSettings)
 			r.Post("/api/v1/admin/settings/test-tmdb", s.handleAdminTestTMDB)
+			r.Post("/api/v1/admin/settings/test-metatube", s.handleAdminTestMetaTube)
 
 			r.Get("/api/v1/admin/tasks", s.handleAdminListTasks)
 			r.Get("/api/v1/admin/tasks/events", s.handleAdminTaskEvents)

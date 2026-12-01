@@ -433,6 +433,16 @@ export const api = {
       body: JSON.stringify(kv),
     }),
   testTMDB: () => request<{ ok: boolean; results: number }>('/api/v1/admin/settings/test-tmdb', { method: 'POST' }),
+  testMetaTube: (q = 'SONE-979') =>
+    request<{
+      ok: boolean
+      query: string
+      results: number
+      providers_total: number
+      hit_providers: number
+      error_providers: number
+      providers: Array<{ provider: string; status: string; hits: number; duration_ms: number; error?: string }>
+    }>(`/api/v1/admin/settings/test-metatube?q=${encodeURIComponent(q)}`, { method: 'POST' }),
 
   listTasks: () => request<ScanTask[]>('/api/v1/admin/tasks'),
   systemStats: () => request<{ system: SystemStats; media: MediaOverviewStats }>('/api/v1/admin/system/stats'),
@@ -449,4 +459,26 @@ export const api = {
     request<{ deleted: number; retain_days: number }>(`/api/v1/admin/audit-logs?retain_days=${retain_days}`, {
       method: 'DELETE',
     }),
+  listMetaTubeLogs: (params: { level?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.level) qs.set('level', params.level)
+    if (params.limit) qs.set('limit', String(params.limit))
+    return request<{
+      enabled: boolean
+      proxy: string
+      providers: string[]
+      items: Array<{
+        id: number
+        time: string
+        level: 'info' | 'warn' | 'error'
+        action: string
+        target: string
+        provider: string
+        duration_ms: number
+        message: string
+      }>
+    }>(`/api/v1/admin/metatube/logs?${qs.toString()}`)
+  },
+  clearMetaTubeLogs: () =>
+    request<{ cleared: boolean }>('/api/v1/admin/metatube/logs', { method: 'DELETE' }),
 }

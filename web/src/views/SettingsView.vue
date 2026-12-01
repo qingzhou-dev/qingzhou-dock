@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Connection, Check, Delete, Edit } from '@element-plus/icons-vue'
+import { Connection, Check, Delete, Edit, Document } from '@element-plus/icons-vue'
 import { api } from '../api/client'
+
+const router = useRouter()
 
 const form = ref({
   tmdb_api_key: '',
@@ -20,6 +23,17 @@ const keyHint = ref('')
 const editingKey = ref(false)
 const saving = ref(false)
 const testing = ref(false)
+const testingMT = ref(false)
+const testMTQuery = ref('SONE-979')
+const mtTestSummary = ref<{
+  ok: boolean
+  query: string
+  results: number
+  providers_total: number
+  hit_providers: number
+  error_providers: number
+  providers: Array<{ provider: string; status: string; hits: number; duration_ms: number; error?: string }>
+} | null>(null)
 
 function applySettingsResponse(s: Record<string, string>) {
   keyConfigured.value = s.tmdb_api_key_configured === 'true'
@@ -93,6 +107,24 @@ async function testTMDB() {
     ElMessage.error(`TMDB 测试失败：${e.message}`)
   } finally {
     testing.value = false
+  }
+}
+
+async function testMetaTube() {
+  testingMT.value = true
+  mtTestSummary.value = null
+  try {
+    const res = await api.testMetaTube(testMTQuery.value.trim() || 'SONE-979')
+    mtTestSummary.value = res
+    if (res.results > 0) {
+      ElMessage.success(`MetaTube 连通成功！「${res.query}」返回 ${res.results} 条（${res.hit_providers} 个源命中）`)
+    } else {
+      ElMessage.warning(`MetaTube 未命中结果（${res.error_providers} 个数据源异常，可在下方或日志页查看明细）`)
+    }
+  } catch (e: any) {
+    ElMessage.error(`MetaTube 测试失败：${e.message}`)
+  } finally {
+    testingMT.value = false
   }
 }
 </script>
@@ -185,7 +217,33 @@ async function testTMDB() {
           <el-input v-model="form.metatube_proxy_url" placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:7891（留空复用上方代理）" />
         </el-form-item>
 
-        <div style="display: flex; gap: 10px; margin-top: 8px;">
+        <el-form-item label="MetaTube 连通性测试与日志">
+          <div style="display: flex; gap: 8px; width: 100%; align-items: center; flex-wrap: wrap;">
+            <el-input v-model="testMTQuery" placeholder="测试番号，如 SONE-979" style="width: 180px;" />
+            <el-button :loading="testingMT" :icon="Connection" @click="testMetaTube">测试 MetaTube 连通性</el-button>
+            <el-button :icon="Document" @click="router.push('/audit?tab=metatube')">查看 MetaTube 日志</el-button>
+          </div>
+          <div v-if="mtTestSummary" class="sub-box" style="margin-top: 10px; margin-bottom: 0; padding: 10px 12px; width: 100%;">
+            <div style="margin-bottom: 8px; font-size: 13px;">
+              测试番号 <span class="mono">{{ mtTestSummary.query }}</span>：返回 <strong>{{ mtTestSummary.results }}</strong> 条，
+              命中数据源 <strong>{{ mtTestSummary.hit_providers }}</strong> / {{ mtTestSummary.providers_total }}，
+              异常数据源 <strong :style="{ color: mtTestSummary.error_providers > 0 ? '#f87171' : '#4ade80' }">{{ mtTestSummary.error_providers }}</strong>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+              <el-tag
+                v-for="p in mtTestSummary.providers"
+                :key="p.provider"
+                size="small"
+                :type="p.status === 'hit' ? 'success' : p.status === 'error' ? 'danger' : 'info'"
+                :title="p.error || `${p.duration_ms}ms`"
+              >
+                {{ p.provider }} ({{ p.status === 'hit' ? `${p.hits}条` : p.status === 'error' ? '异常' : '无' }}, {{ p.duration_ms }}ms)
+              </el-tag>
+            </div>
+          </div>
+        </el-form-item>
+
+        <div style="display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap;">
           <el-button type="primary" native-type="submit" :loading="saving" :icon="Check">保存配置</el-button>
           <el-button :loading="testing" :icon="Connection" @click="testTMDB">测试 TMDB 连通性</el-button>
         </div>

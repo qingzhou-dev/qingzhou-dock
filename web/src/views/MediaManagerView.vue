@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Search, Picture, User, Film, Refresh, InfoFilled } from '@element-plus/icons-vue'
 import {
@@ -16,6 +17,7 @@ import {
 } from '../api/client'
 
 const tab = ref<'unmatched' | 'all' | 'persons'>('unmatched')
+const router = useRouter()
 const query = ref('')
 const personQuery = ref('')
 const filterLibraryId = ref<number>(0)
@@ -676,6 +678,9 @@ function creditLabel(t: string): string {
         <el-checkbox v-if="searchSource === 'tmdb'" v-model="tmdbIncludeAdult">包含成人内容</el-checkbox>
         <el-button type="primary" :loading="searching" @click="doReidentifySearch">
           {{ searchSource === 'metatube' ? '搜索 MetaTube' : '搜索 TMDB' }}
+        </el-button>
+        <el-button v-if="searchSource === 'metatube'" text size="small" @click="activeItem = null; router.push('/audit?tab=metatube')">
+          查看日志
         </el-button>
       </div>
 

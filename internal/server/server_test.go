@@ -37,12 +37,15 @@ func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
 	store := repository.NewStore(db)
 	ctx := context.Background()
 	tmdb, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	mt, _ := scraper.NewMetaTubeClient(scraper.MetaTubeConfig{Enabled: true})
 	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
 	mgr := task.NewManager(store, tmdb, imgCache, nil, nil)
+	mgr.SetMetaTube(mt)
 	mgr.Start(ctx)
 	defer mgr.Stop()
 
 	srv := New(store, mgr, tmdb, imgCache, "test-jwt-secret-1234567890abcdef", tmp)
+	srv.SetMetaTube(mt)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -237,6 +240,16 @@ func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
 	purgeRes := doJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/admin/audit-logs?retain_days=0", adminToken, nil, http.StatusOK)
 	if _, ok := purgeRes["deleted"]; !ok {
 		t.Fatalf("expected purge deleted count, got %+v", purgeRes)
+	}
+
+	// 11. MetaTube diagnostic logs endpoint works cleanly
+	mtLogs := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/metatube/logs", adminToken, nil, http.StatusOK)
+	if mtLogs["enabled"] != true {
+		t.Fatalf("expected metatube enabled=true, got %+v", mtLogs)
+	}
+	clearMT := doJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/admin/metatube/logs", adminToken, nil, http.StatusOK)
+	if clearMT["cleared"] != true {
+		t.Fatalf("expected metatube logs cleared, got %+v", clearMT)
 	}
 }
 
