@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"path"
 	"sort"
@@ -224,20 +225,37 @@ func (m *Manager) resolveMovieItem(
 			return existingItem, nil
 		}
 		if existingItem.MatchStatus == model.MatchManual {
-			if existingItem.TMDBID != nil {
+			if strings.HasPrefix(existingItem.IMDBID, "metatube:") && m.metatube != nil {
+				pid := strings.TrimPrefix(existingItem.IMDBID, "metatube:")
+				if details, err := m.metatube.GetMovie(ctx, pid); err == nil {
+					return m.createOrUpdateMovieFromMetaTube(ctx, lib.ID, existingItem.ID, details, model.MatchManual)
+				}
+			} else if existingItem.TMDBID != nil {
 				if details, err := m.tmdb.GetMovie(ctx, *existingItem.TMDBID); err == nil {
 					return m.createOrUpdateMovieFromTMDB(ctx, lib.ID, existingItem.ID, details, model.MatchManual)
 				}
 			}
 			return existingItem, nil
 		}
-		if existingItem.MatchStatus == model.MatchMatched && existingItem.TMDBID != nil {
-			if details, err := m.tmdb.GetMovie(ctx, *existingItem.TMDBID); err == nil {
-				return m.createOrUpdateMovieFromTMDB(ctx, lib.ID, existingItem.ID, details, model.MatchMatched)
+		if existingItem.MatchStatus == model.MatchMatched {
+			if strings.HasPrefix(existingItem.IMDBID, "metatube:") && m.metatube != nil {
+				pid := strings.TrimPrefix(existingItem.IMDBID, "metatube:")
+				if details, err := m.metatube.GetMovie(ctx, pid); err == nil {
+					return m.createOrUpdateMovieFromMetaTube(ctx, lib.ID, existingItem.ID, details, model.MatchMatched)
+				}
+			} else if existingItem.TMDBID != nil {
+				if details, err := m.tmdb.GetMovie(ctx, *existingItem.TMDBID); err == nil {
+					return m.createOrUpdateMovieFromTMDB(ctx, lib.ID, existingItem.ID, details, model.MatchMatched)
+				}
 			}
 			return existingItem, nil
 		}
-		// MatchLocal or MatchUnmatched (or missing TMDB ID): re-query TMDB and update in place.
+		// MatchLocal or MatchUnmatched (or missing external ID): try MetaTube for catalog codes first, then TMDB.
+		if parsed.TMDBID == nil && parsed.Code != "" && m.metatube != nil && m.metatube.Enabled() {
+			if matched, ok := m.tryScrapeMovieWithMetaTube(ctx, lib.ID, existingItem.ID, parsed.Code, src.RelPath, model.MatchMatched); ok {
+				return matched, nil
+			}
+		}
 		matchedTMDBID, hadCandidates := m.lookupMovieTMDBID(ctx, parsed, src.RelPath)
 		if matchedTMDBID != nil {
 			if other, err := m.store.FindMediaItemByTMDB(ctx, lib.ID, model.ItemMovie, *matchedTMDBID); err == nil && other.ID != existingItem.ID {
@@ -259,6 +277,12 @@ func (m *Manager) resolveMovieItem(
 	if src.DirRel != "" {
 		if mainItemID, err := m.store.FindSameDirMainItemID(ctx, lib.ID, lib.MountID, src.DirRel); err == nil {
 			return m.store.GetMediaItem(ctx, mainItemID)
+		}
+	}
+
+	if parsed.TMDBID == nil && parsed.Code != "" && m.metatube != nil && m.metatube.Enabled() {
+		if matched, ok := m.tryScrapeMovieWithMetaTube(ctx, lib.ID, 0, parsed.Code, src.RelPath, model.MatchMatched); ok {
+			return matched, nil
 		}
 	}
 
@@ -620,6 +644,25 @@ func (m *Manager) ReidentifyItem(ctx context.Context, itemID, tmdbID int64) (*mo
 	}
 }
 
+// ReidentifyItemByMetaTube binds an existing movie item to a MetaTube provider ID (e.g. "JavBus:SONE-979").
+func (m *Manager) ReidentifyItemByMetaTube(ctx context.Context, itemID int64, providerID string) (*model.MediaItem, error) {
+	if m.metatube == nil {
+		return nil, scraper.ErrMetaTubeDisabled
+	}
+	item, err := m.store.GetMediaItem(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	if item.ItemType != model.ItemMovie {
+		return nil, fmt.Errorf("MetaTube reidentify is only supported on movie items, got %q", item.ItemType)
+	}
+	details, err := m.metatube.GetMovie(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	return m.createOrUpdateMovieFromMetaTube(ctx, item.LibraryID, item.ID, details, model.MatchManual)
+}
+
 // MarkItemLocal marks an item (and its children for a series) as local media without TMDB matching,
 // and captures a video frame as poster if none exists yet.
 func (m *Manager) MarkItemLocal(ctx context.Context, itemID int64) (*model.MediaItem, error) {
@@ -681,11 +724,37 @@ func (m *Manager) tryExtractFramePoster(ctx context.Context, drv storage.Driver,
 	}
 }
 
-// RefreshPerson fetches full biography, birthday, birthplace, and avatar for a person from TMDB.
+// RefreshPerson fetches full biography, birthday, birthplace, and avatar for a person from TMDB or MetaTube.
 func (m *Manager) RefreshPerson(ctx context.Context, personID int64) (*model.Person, error) {
 	p, _, err := m.store.GetPersonDetail(ctx, personID, nil)
 	if err != nil {
 		return nil, err
+	}
+	if p.TMDBPersonID < 0 {
+		if m.metatube == nil {
+			return nil, scraper.ErrMetaTubeDisabled
+		}
+		details, avatarBytes, err := m.metatube.LookupActorAvatarAndProfile(ctx, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		profile := p.ProfilePath
+		if len(avatarBytes) > 0 && m.imgCache != nil {
+			if savedKey, sErr := m.imgCache.SaveBytes("persons", fmt.Sprintf("person_mt_%d", -p.TMDBPersonID), avatarBytes); sErr == nil {
+				profile = savedKey
+			}
+		}
+		if details == nil {
+			details = &scraper.MetaTubeActorDetails{Name: p.Name}
+		}
+		return m.store.UpsertPerson(ctx, &model.Person{
+			TMDBPersonID: p.TMDBPersonID,
+			Name:         details.Name,
+			ProfilePath:  profile,
+			Biography:    details.Summary,
+			Birthday:     details.Birthday,
+			PlaceOfBirth: details.Birthplace,
+		})
 	}
 	details, err := m.tmdb.GetPerson(ctx, p.TMDBPersonID)
 	if err != nil {
@@ -836,8 +905,12 @@ func (m *Manager) syncGenresCreditsAndCollection(ctx context.Context, itemID int
 	if len(genres) > 0 {
 		gModels := make([]model.Genre, 0, len(genres))
 		for _, g := range genres {
-			gid := g.TMDBGenreID
-			gModels = append(gModels, model.Genre{TMDBGenreID: &gid, Name: g.Name})
+			var gidPtr *int64
+			if g.TMDBGenreID > 0 {
+				gid := g.TMDBGenreID
+				gidPtr = &gid
+			}
+			gModels = append(gModels, model.Genre{TMDBGenreID: gidPtr, Name: g.Name})
 		}
 		_ = m.store.SyncMediaGenres(ctx, itemID, gModels)
 	}
@@ -1028,4 +1101,218 @@ func pickBestSearchResult(results []scraper.SearchResult, query string, year int
 		return nil
 	}
 	return &results[bestIdx]
+}
+
+func (m *Manager) tryScrapeMovieWithMetaTube(ctx context.Context, libraryID, existingID int64, code, relPath string, status model.MatchStatus) (*model.MediaItem, bool) {
+	if m.metatube == nil || !m.metatube.Enabled() {
+		return nil, false
+	}
+	results, err := m.metatube.SearchMovie(ctx, code)
+	if err != nil {
+		log.Printf("metatube search failed (code=%q path=%s): %v", code, relPath, err)
+		return nil, false
+	}
+	candidates := pickMetaTubeCandidates(results, code)
+	for _, cand := range candidates {
+		details, gErr := m.metatube.GetMovie(ctx, cand.ProviderID)
+		if gErr != nil || details == nil || details.Title == "" {
+			if gErr != nil {
+				log.Printf("metatube get movie failed (pid=%q path=%s): %v", cand.ProviderID, relPath, gErr)
+			}
+			continue
+		}
+		saved, sErr := m.createOrUpdateMovieFromMetaTube(ctx, libraryID, existingID, details, status)
+		if sErr == nil && saved != nil {
+			return saved, true
+		}
+	}
+	return nil, false
+}
+
+func pickMetaTubeCandidates(results []scraper.MetaTubeSearchResult, code string) []scraper.MetaTubeSearchResult {
+	targetNorm := stripCodeSeparators(code)
+	if targetNorm == "" {
+		return nil
+	}
+	var exact []scraper.MetaTubeSearchResult
+	for _, r := range results {
+		numNorm := stripCodeSeparators(r.Number)
+		if numNorm == targetNorm {
+			exact = append(exact, r)
+		}
+	}
+	return exact
+}
+
+func (m *Manager) createOrUpdateMovieFromMetaTube(ctx context.Context, libraryID, existingID int64, d *scraper.MetaTubeMovieDetails, status model.MatchStatus) (*model.MediaItem, error) {
+	var poster, backdrop string
+	if m.imgCache != nil {
+		if data, err := m.metatube.GetMoviePrimaryPosterBytes(ctx, d.ProviderID); err == nil && len(data) > 0 {
+			if key, sErr := m.imgCache.SaveBytes("posters", safeCacheKey("mt_poster_"+d.ProviderID), data); sErr == nil {
+				poster = key
+			}
+		}
+		if data, err := m.metatube.GetMovieBackdropBytes(ctx, d.ProviderID); err == nil && len(data) > 0 {
+			if key, sErr := m.imgCache.SaveBytes("backdrops", safeCacheKey("mt_backdrop_"+d.ProviderID), data); sErr == nil {
+				backdrop = key
+			}
+		}
+	}
+
+	title := strings.TrimSpace(d.Title)
+	number := strings.TrimSpace(d.Number)
+	if number != "" && title != "" && !strings.Contains(strings.ToUpper(title), strings.ToUpper(number)) {
+		title = number + " " + title
+	}
+	if title == "" {
+		title = number
+	}
+	origTitle := number
+	if origTitle == "" {
+		origTitle = title
+	}
+	sortTitle := number
+	if sortTitle == "" {
+		sortTitle = title
+	}
+
+	var taglineParts []string
+	for _, p := range []string{d.Maker, d.Label, d.Series} {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			taglineParts = append(taglineParts, p)
+		}
+	}
+
+	incoming := &model.MediaItem{
+		LibraryID:     libraryID,
+		ItemType:      model.ItemMovie,
+		Title:         title,
+		OriginalTitle: origTitle,
+		SortTitle:     sortTitle,
+		Overview:      strings.TrimSpace(d.Summary),
+		Tagline:       strings.Join(taglineParts, " · "),
+		ReleaseDate:   d.ReleaseDate,
+		Year:          d.Year,
+		RuntimeSec:    d.RuntimeSec,
+		Rating:        d.Score,
+		IMDBID:        "metatube:" + d.ProviderID,
+		PosterPath:    poster,
+		BackdropPath:  backdrop,
+		MatchStatus:   status,
+	}
+
+	var saved *model.MediaItem
+	var err error
+	if existingID > 0 {
+		if err = m.store.UpdateMediaItemMetadata(ctx, existingID, incoming); err != nil {
+			return nil, err
+		}
+		saved, err = m.store.GetMediaItem(ctx, existingID)
+	} else {
+		saved, err = m.store.CreateMediaItem(ctx, incoming)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	// Sync genres (without TMDB genre IDs).
+	if len(d.Genres) > 0 {
+		var gModels []model.Genre
+		seenG := make(map[string]bool)
+		for _, gName := range d.Genres {
+			gName = strings.TrimSpace(gName)
+			if gName == "" || seenG[gName] {
+				continue
+			}
+			seenG[gName] = true
+			gModels = append(gModels, model.Genre{Name: gName})
+		}
+		if len(gModels) > 0 {
+			_ = m.store.SyncMediaGenres(ctx, saved.ID, gModels)
+		}
+	}
+
+	// Sync actors & director with deterministic negative person IDs and best-effort avatars.
+	var credits []model.MediaCredit
+	seenPersons := make(map[int64]bool)
+	for i, actorName := range d.Actors {
+		actorName = strings.TrimSpace(actorName)
+		if actorName == "" || i >= 12 {
+			continue
+		}
+		pid := metatubePersonID(actorName)
+		if seenPersons[pid] {
+			continue
+		}
+		seenPersons[pid] = true
+
+		pModel := &model.Person{
+			TMDBPersonID: pid,
+			Name:         actorName,
+		}
+		if m.imgCache != nil {
+			aCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			details, avatarBytes, aErr := m.metatube.LookupActorAvatarAndProfile(aCtx, actorName)
+			cancel()
+			if aErr == nil {
+				if details != nil {
+					pModel.Biography = details.Summary
+					pModel.Birthday = details.Birthday
+					pModel.PlaceOfBirth = details.Birthplace
+				}
+				if len(avatarBytes) > 0 {
+					if key, sErr := m.imgCache.SaveBytes("persons", fmt.Sprintf("person_mt_%d", -pid), avatarBytes); sErr == nil {
+						pModel.ProfilePath = key
+					}
+				}
+			}
+		}
+		person, pErr := m.store.UpsertPerson(ctx, pModel)
+		if pErr != nil {
+			continue
+		}
+		credits = append(credits, model.MediaCredit{
+			MediaItemID: saved.ID,
+			PersonID:    person.ID,
+			CreditType:  "actor",
+			SortOrder:   i,
+		})
+	}
+	if dirName := strings.TrimSpace(d.Director); dirName != "" {
+		dirPID := metatubePersonID(dirName)
+		if !seenPersons[dirPID] {
+			if person, pErr := m.store.UpsertPerson(ctx, &model.Person{
+				TMDBPersonID: dirPID,
+				Name:         dirName,
+			}); pErr == nil {
+				credits = append(credits, model.MediaCredit{
+					MediaItemID: saved.ID,
+					PersonID:    person.ID,
+					CreditType:  "director",
+					SortOrder:   len(credits),
+				})
+			}
+		}
+	}
+	if len(credits) > 0 {
+		_ = m.store.ReplaceMediaCredits(ctx, saved.ID, credits)
+	}
+
+	return saved, nil
+}
+
+func metatubePersonID(name string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(name))))
+	v := int64(h.Sum64() & 0x3FFFFFFFFFFFFFFF)
+	if v == 0 {
+		v = 1
+	}
+	return -v
+}
+
+func safeCacheKey(raw string) string {
+	r := strings.NewReplacer(":", "_", "/", "_", "\\", "_", "%", "_", "?", "_", "&", "_", " ", "_")
+	return r.Replace(raw)
 }

@@ -28,10 +28,22 @@ const (
 	TaskTypeRescrapeLibrary = "rescrape_library"
 )
 
+// MetaTubeScraper abstracts the embedded metatube-sdk-go client for JAV / adult catalog scraping.
+type MetaTubeScraper interface {
+	Enabled() bool
+	UpdateConfig(cfg scraper.MetaTubeConfig) error
+	SearchMovie(ctx context.Context, keyword string) ([]scraper.MetaTubeSearchResult, error)
+	GetMovie(ctx context.Context, rawProviderID string) (*scraper.MetaTubeMovieDetails, error)
+	GetMoviePrimaryPosterBytes(ctx context.Context, rawProviderID string) ([]byte, error)
+	GetMovieBackdropBytes(ctx context.Context, rawProviderID string) ([]byte, error)
+	LookupActorAvatarAndProfile(ctx context.Context, name string) (*scraper.MetaTubeActorDetails, []byte, error)
+}
+
 // Manager orchestrates async scan/scrape tasks, cron schedules, and filesystem watchers.
 type Manager struct {
 	store          *repository.Store
 	tmdb           *scraper.TMDBClient
+	metatube       MetaTubeScraper
 	imgCache       *imagecache.Cache
 	prober         probe.Prober
 	frameExtractor probe.FrameExtractor
@@ -62,6 +74,11 @@ func NewManager(store *repository.Store, tmdb *scraper.TMDBClient, imgCache *ima
 		activeLibs:     make(map[int64]bool),
 		subscribers:    make(map[chan Event]struct{}),
 	}
+}
+
+// SetMetaTube attaches the embedded MetaTube scraper engine for catalog/JAV codes.
+func (m *Manager) SetMetaTube(mt MetaTubeScraper) {
+	m.metatube = mt
 }
 
 // Start recovers interrupted tasks, starts worker goroutines, and loads library cron schedules.
@@ -112,13 +129,13 @@ func (m *Manager) broadcast(evType string, task *model.ScanTask) {
 	}
 }
 
-// ReloadTMDBConfig applies TMDB API key, proxy, and mirror settings from system_settings.
+// ReloadTMDBConfig applies TMDB and embedded MetaTube scraper settings from system_settings.
 func (m *Manager) ReloadTMDBConfig(ctx context.Context) error {
 	settings, err := m.store.GetAllSettings(ctx)
 	if err != nil {
 		return err
 	}
-	return m.tmdb.UpdateConfig(scraper.TMDBConfig{
+	if err := m.tmdb.UpdateConfig(scraper.TMDBConfig{
 		APIKey:       settings["tmdb_api_key"],
 		ProxyURL:     settings["tmdb_proxy_url"],
 		APIBaseURL:   settings["tmdb_api_base_url"],
@@ -126,7 +143,23 @@ func (m *Manager) ReloadTMDBConfig(ctx context.Context) error {
 		PrimaryLang:  "zh-CN",
 		FallbackLang: "en-US",
 		IncludeAdult: strings.EqualFold(strings.TrimSpace(settings["tmdb_include_adult"]), "true"),
-	})
+	}); err != nil {
+		return err
+	}
+	if m.metatube != nil {
+		mtProxy := strings.TrimSpace(settings["metatube_proxy_url"])
+		if mtProxy == "" {
+			mtProxy = strings.TrimSpace(settings["tmdb_proxy_url"])
+		}
+		mtEnabled := !strings.EqualFold(strings.TrimSpace(settings["metatube_enabled"]), "false")
+		if err := m.metatube.UpdateConfig(scraper.MetaTubeConfig{
+			Enabled:  mtEnabled,
+			ProxyURL: mtProxy,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReloadCron refreshes cron schedules from all configured libraries.

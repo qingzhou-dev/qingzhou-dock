@@ -243,6 +243,52 @@ func (s *Server) handleAdminSearchTMDB(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleAdminSearchMetaTube(w http.ResponseWriter, r *http.Request) {
+	if s.metatube == nil {
+		writeError(w, http.StatusServiceUnavailable, "MetaTube 引擎未初始化")
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeError(w, http.StatusBadRequest, "query parameter q is required")
+		return
+	}
+	res, err := s.metatube.SearchMovie(r.Context(), q)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if res == nil {
+		res = []scraper.MetaTubeSearchResult{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAdminPreviewMetaTubeImage(w http.ResponseWriter, r *http.Request) {
+	if s.metatube == nil {
+		writeError(w, http.StatusServiceUnavailable, "MetaTube 引擎未初始化")
+		return
+	}
+	pid := strings.TrimSpace(r.URL.Query().Get("pid"))
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	if rawURL == "" {
+		writeError(w, http.StatusBadRequest, "image url is required")
+		return
+	}
+	data, ct, err := s.metatube.FetchRawImage(r.Context(), pid, rawURL)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
+	} else {
+		w.Header().Set("Content-Type", "image/jpeg")
+	}
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(data)
+}
+
 func (s *Server) handleAdminReidentifyItem(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
@@ -250,10 +296,27 @@ func (s *Server) handleAdminReidentifyItem(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		TMDBID int64 `json:"tmdb_id"`
+		TMDBID     int64  `json:"tmdb_id"`
+		MetaTubeID string `json:"metatube_id"`
 	}
-	if err := decodeJSON(r, &req); err != nil || req.TMDBID <= 0 {
-		writeError(w, http.StatusBadRequest, "valid tmdb_id is required")
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid reidentify payload")
+		return
+	}
+	mtID := strings.TrimSpace(req.MetaTubeID)
+	if mtID != "" {
+		updated, rErr := s.tasks.ReidentifyItemByMetaTube(r.Context(), id, mtID)
+		if rErr != nil {
+			s.recordAudit(r, nil, "media", "media.reidentify", "media_item", id, "failed", fmt.Sprintf("metatube_id=%s, err=%s", mtID, rErr.Error()))
+			writeError(w, http.StatusBadGateway, rErr.Error())
+			return
+		}
+		s.recordAudit(r, nil, "media", "media.reidentify", "media_item", id, "success", fmt.Sprintf("title=%s, metatube_id=%s", updated.Title, mtID))
+		writeJSON(w, http.StatusOK, updated)
+		return
+	}
+	if req.TMDBID <= 0 {
+		writeError(w, http.StatusBadRequest, "valid tmdb_id or metatube_id is required")
 		return
 	}
 	updated, err := s.tasks.ReidentifyItem(r.Context(), id, req.TMDBID)
@@ -718,6 +781,9 @@ func sanitizeSettingsForResponse(raw map[string]string) map[string]string {
 	}
 	if strings.TrimSpace(out["tmdb_include_adult"]) == "" {
 		out["tmdb_include_adult"] = "false"
+	}
+	if strings.TrimSpace(out["metatube_enabled"]) == "" {
+		out["metatube_enabled"] = "true"
 	}
 	return out
 }

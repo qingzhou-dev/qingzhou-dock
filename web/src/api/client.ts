@@ -148,6 +148,20 @@ export interface TMDBSearchResult {
   rating?: number
 }
 
+export interface MetaTubeSearchResult {
+  provider_id: string
+  provider: string
+  id: string
+  number: string
+  title: string
+  release_date: string
+  year: number
+  cover_url?: string
+  thumb_url?: string
+  score?: number
+  actors?: string[]
+}
+
 export interface ScanTask {
   id: number
   task_type: string
@@ -285,6 +299,12 @@ export function tmdbPreviewUrl(tmdbPath?: string): string {
   return `/api/v1/admin/tmdb/preview-image?path=${encodeURIComponent(tmdbPath)}&access_token=${encodeURIComponent(tok)}`
 }
 
+export function metatubePreviewUrl(pid: string, rawUrl?: string): string {
+  if (!rawUrl) return ''
+  const tok = getToken()
+  return `/api/v1/admin/metatube/preview-image?pid=${encodeURIComponent(pid)}&url=${encodeURIComponent(rawUrl)}&access_token=${encodeURIComponent(tok)}`
+}
+
 export const api = {
   authStatus: () => request<{ needs_setup: boolean }>('/api/v1/auth/status'),
   setup: (username: string, password: string) =>
@@ -355,11 +375,15 @@ export const api = {
     if (typeof includeAdult === 'boolean') params.set('include_adult', String(includeAdult))
     return request<TMDBSearchResult[]>(`/api/v1/admin/tmdb/search?${params.toString()}`)
   },
-  reidentifyItem: (id: number, tmdb_id: number) =>
-    request<MediaItem>(`/api/v1/admin/items/${id}/reidentify`, {
+  searchMetaTube: (q: string) =>
+    request<MetaTubeSearchResult[]>(`/api/v1/admin/metatube/search?q=${encodeURIComponent(q)}`),
+  reidentifyItem: (id: number, target: number | { tmdb_id?: number; metatube_id?: string }) => {
+    const payload = typeof target === 'number' ? { tmdb_id: target } : target
+    return request<MediaItem>(`/api/v1/admin/items/${id}/reidentify`, {
       method: 'POST',
-      body: JSON.stringify({ tmdb_id }),
-    }),
+      body: JSON.stringify(payload),
+    })
+  },
   markItemLocal: (id: number) =>
     request<MediaItem>(`/api/v1/admin/items/${id}/mark-local`, {
       method: 'POST',

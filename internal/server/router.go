@@ -30,6 +30,7 @@ type Server struct {
 	store        *repository.Store
 	tasks        *task.Manager
 	tmdb         *scraper.TMDBClient
+	metatube     *scraper.MetaTubeClient
 	imgCache     *imagecache.Cache
 	sysCollector *sysinfo.Collector
 	dataDir      string
@@ -50,6 +51,11 @@ func New(store *repository.Store, tasks *task.Manager, tmdb *scraper.TMDBClient,
 	}
 	s.router = s.buildRouter()
 	return s
+}
+
+// SetMetaTube attaches the embedded MetaTube engine for admin search and image preview.
+func (s *Server) SetMetaTube(mt *scraper.MetaTubeClient) {
+	s.metatube = mt
 }
 
 func (s *Server) Handler() http.Handler {
@@ -125,6 +131,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/api/v1/admin/unmatched", s.handleAdminListUnmatched)
 			r.Get("/api/v1/admin/tmdb/search", s.handleAdminSearchTMDB)
 			r.Get("/api/v1/admin/tmdb/preview-image", s.handleAdminPreviewTMDBImage)
+			r.Get("/api/v1/admin/metatube/search", s.handleAdminSearchMetaTube)
+			r.Get("/api/v1/admin/metatube/preview-image", s.handleAdminPreviewMetaTubeImage)
 			r.Post("/api/v1/admin/items/{id}/reidentify", s.handleAdminReidentifyItem)
 			r.Post("/api/v1/admin/items/{id}/mark-local", s.handleAdminMarkItemLocal)
 			r.Post("/api/v1/admin/items/{id}/poster", s.handleAdminUploadItemPoster)

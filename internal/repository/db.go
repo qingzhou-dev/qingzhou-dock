@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	_ "modernc.org/sqlite"
+	_ "github.com/glebarez/go-sqlite"
 )
 
 // OpenSQLite opens a SQLite connection configured for WAL mode and runs schema migrations.

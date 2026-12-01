@@ -35,6 +35,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("init tmdb client: %v", err)
 	}
+	mtClient, err := scraper.NewMetaTubeClient(scraper.MetaTubeConfig{Enabled: true})
+	if err != nil {
+		log.Fatalf("init metatube client: %v", err)
+	}
 	imgCache, err := imagecache.NewCache(cfg.ImagesDir)
 	if err != nil {
 		log.Fatalf("init image cache: %v", err)
@@ -53,6 +57,7 @@ func main() {
 	defer stop()
 
 	taskMgr := task.NewManager(store, tmdbClient, imgCache, prober, extractor)
+	taskMgr.SetMetaTube(mtClient)
 	taskMgr.Start(ctx)
 	defer taskMgr.Stop()
 
@@ -61,6 +66,7 @@ func main() {
 	}
 
 	srv := server.New(store, taskMgr, tmdbClient, imgCache, cfg.JWTSecret, cfg.DataDir)
+	srv.SetMetaTube(mtClient)
 	httpSrv := &http.Server{
 		Addr:              cfg.Address(),
 		Handler:           srv.Handler(),

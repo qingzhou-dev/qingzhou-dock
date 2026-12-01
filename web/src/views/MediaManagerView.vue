@@ -5,10 +5,12 @@ import { Search, Picture, User, Film, Refresh, InfoFilled } from '@element-plus/
 import {
   api,
   imageUrl,
+  metatubePreviewUrl,
   tmdbPreviewUrl,
   type ItemDetail,
   type Library,
   type MediaItem,
+  type MetaTubeSearchResult,
   type Person,
   type TMDBSearchResult,
 } from '../api/client'
@@ -41,11 +43,13 @@ const personWorks = ref<MediaItem[]>([])
 
 // Reidentify dialog
 const activeItem = ref<MediaItem | null>(null)
+const searchSource = ref<'tmdb' | 'metatube'>('tmdb')
 const tmdbType = ref('movie')
 const tmdbQuery = ref('')
 const tmdbYear = ref<number | undefined>(undefined)
 const tmdbIncludeAdult = ref(false)
 const tmdbResults = ref<TMDBSearchResult[]>([])
+const mtResults = ref<MetaTubeSearchResult[]>([])
 const searching = ref(false)
 
 // Manual edit dialog
@@ -168,19 +172,29 @@ async function refreshPersonInfo() {
   }
 }
 
+function looksLikeCatalogCode(title: string): boolean {
+  return /^(?:fc2[-_\s]*(?:ppv[-_\s]*)?\d{5,8}|[a-z]{2,6}[-_]\d{3,5})/i.test(title.trim())
+}
+
 function openReidentify(item: MediaItem) {
   activeItem.value = item
   tmdbType.value = item.item_type === 'series' ? 'tv' : 'movie'
-  tmdbQuery.value = item.title
+  tmdbQuery.value = item.original_title && looksLikeCatalogCode(item.original_title) ? item.original_title : item.title
   tmdbYear.value = item.year || undefined
+  searchSource.value = item.item_type === 'movie' && looksLikeCatalogCode(tmdbQuery.value) ? 'metatube' : 'tmdb'
   tmdbResults.value = []
+  mtResults.value = []
 }
 
-async function doTMDBSearch() {
+async function doReidentifySearch() {
   if (!tmdbQuery.value.trim()) return
   searching.value = true
   try {
-    tmdbResults.value = await api.searchTMDB(tmdbType.value, tmdbQuery.value, tmdbYear.value || 0, tmdbIncludeAdult.value)
+    if (searchSource.value === 'metatube') {
+      mtResults.value = await api.searchMetaTube(tmdbQuery.value.trim())
+    } else {
+      tmdbResults.value = await api.searchTMDB(tmdbType.value, tmdbQuery.value, tmdbYear.value || 0, tmdbIncludeAdult.value)
+    }
   } catch (e: any) {
     ElMessage.error(e.message)
   } finally {
@@ -191,8 +205,20 @@ async function doTMDBSearch() {
 async function bindTMDB(tmdbId: number) {
   if (!activeItem.value) return
   try {
-    await api.reidentifyItem(activeItem.value.id, tmdbId)
+    await api.reidentifyItem(activeItem.value.id, { tmdb_id: tmdbId })
     ElMessage.success(`条目 "${activeItem.value.title}" 已绑定 TMDB #${tmdbId}`)
+    activeItem.value = null
+    await load()
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function bindMetaTube(providerId: string) {
+  if (!activeItem.value) return
+  try {
+    await api.reidentifyItem(activeItem.value.id, { metatube_id: providerId })
+    ElMessage.success(`条目 "${activeItem.value.title}" 已通过 MetaTube 绑定 (${providerId})`)
     activeItem.value = null
     await load()
   } catch (e: any) {
@@ -634,20 +660,26 @@ function creditLabel(t: string): string {
       </div>
     </el-dialog>
 
-    <!-- Reidentify TMDB Dialog -->
-    <el-dialog :model-value="Boolean(activeItem)" :title="`重新匹配 TMDB：${activeItem?.title || ''}`" width="720px" @close="activeItem = null">
+    <!-- Reidentify Dialog (TMDB / MetaTube) -->
+    <el-dialog :model-value="Boolean(activeItem)" :title="`重新匹配元数据：${activeItem?.title || ''}`" width="760px" @close="activeItem = null">
       <div style="display: flex; gap: 10px; margin-bottom: 14px; align-items: center; flex-wrap: wrap;">
-        <el-select v-model="tmdbType" style="width: 130px;">
+        <el-radio-group v-model="searchSource" size="small">
+          <el-radio-button value="tmdb">TMDB</el-radio-button>
+          <el-radio-button value="metatube" :disabled="activeItem?.item_type !== 'movie'">MetaTube (番号)</el-radio-button>
+        </el-radio-group>
+        <el-select v-if="searchSource === 'tmdb'" v-model="tmdbType" style="width: 120px;">
           <el-option label="电影" value="movie" />
           <el-option label="剧集 / 动漫" value="tv" />
         </el-select>
-        <el-input v-model="tmdbQuery" placeholder="输入关键词或番号" style="flex: 1; min-width: 180px;" @keyup.enter="doTMDBSearch" />
-        <el-input-number v-model="tmdbYear" placeholder="年份" :controls="false" style="width: 96px;" />
-        <el-checkbox v-model="tmdbIncludeAdult">包含成人内容</el-checkbox>
-        <el-button type="primary" :loading="searching" @click="doTMDBSearch">搜索 TMDB</el-button>
+        <el-input v-model="tmdbQuery" :placeholder="searchSource === 'metatube' ? '输入番号，如 SONE-979' : '输入片名关键词'" style="flex: 1; min-width: 180px;" @keyup.enter="doReidentifySearch" />
+        <el-input-number v-if="searchSource === 'tmdb'" v-model="tmdbYear" placeholder="年份" :controls="false" style="width: 90px;" />
+        <el-checkbox v-if="searchSource === 'tmdb'" v-model="tmdbIncludeAdult">包含成人内容</el-checkbox>
+        <el-button type="primary" :loading="searching" @click="doReidentifySearch">
+          {{ searchSource === 'metatube' ? '搜索 MetaTube' : '搜索 TMDB' }}
+        </el-button>
       </div>
 
-      <el-table :data="tmdbResults" empty-text="输入片名并点击「搜索 TMDB」" max-height="360">
+      <el-table v-if="searchSource === 'tmdb'" :data="tmdbResults" empty-text="输入片名并点击「搜索 TMDB」" max-height="360">
         <el-table-column label="海报" width="70">
           <template #default="{ row }">
             <el-image
@@ -671,6 +703,35 @@ function creditLabel(t: string): string {
         <el-table-column label="操作" width="110" align="right">
           <template #default="{ row }">
             <el-button type="primary" text bg size="small" @click="bindTMDB(row.tmdb_id)">绑定此条目</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <el-table v-else :data="mtResults" empty-text="输入番号并点击「搜索 MetaTube」" max-height="360">
+        <el-table-column label="封面" width="90">
+          <template #default="{ row }">
+            <el-image
+              v-if="row.thumb_url || row.cover_url"
+              :src="metatubePreviewUrl(row.provider_id, row.thumb_url || row.cover_url)"
+              fit="cover"
+              style="width: 72px; height: 50px; border-radius: 4px;"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column label="番号 / 标题" min-width="240">
+          <template #default="{ row }">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <el-tag size="small" type="warning">{{ row.provider }}</el-tag>
+              <span class="mono" style="font-weight: 600;">{{ row.number }}</span>
+              <span class="muted">{{ row.release_date || row.year || '-' }}</span>
+            </div>
+            <div style="margin-top: 4px;">{{ row.title }}</div>
+            <div v-if="row.actors && row.actors.length > 0" class="muted">演员：{{ row.actors.join('、') }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="120" align="right">
+          <template #default="{ row }">
+            <el-button type="primary" text bg size="small" @click="bindMetaTube(row.provider_id)">绑定此条目</el-button>
           </template>
         </el-table-column>
       </el-table>

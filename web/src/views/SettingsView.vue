@@ -10,6 +10,8 @@ const form = ref({
   tmdb_api_base_url: 'https://api.themoviedb.org/3',
   tmdb_image_base_url: 'https://image.tmdb.org/t/p',
   tmdb_include_adult: false,
+  metatube_enabled: true,
+  metatube_proxy_url: '',
   watched_threshold: '0.90',
 })
 
@@ -29,6 +31,8 @@ function applySettingsResponse(s: Record<string, string>) {
     tmdb_api_base_url: s.tmdb_api_base_url || 'https://api.themoviedb.org/3',
     tmdb_image_base_url: s.tmdb_image_base_url || 'https://image.tmdb.org/t/p',
     tmdb_include_adult: s.tmdb_include_adult === 'true',
+    metatube_enabled: s.metatube_enabled !== 'false',
+    metatube_proxy_url: s.metatube_proxy_url || '',
     watched_threshold: s.watched_threshold || '0.90',
   }
 }
@@ -50,6 +54,8 @@ async function save() {
       tmdb_api_base_url: form.value.tmdb_api_base_url,
       tmdb_image_base_url: form.value.tmdb_image_base_url,
       tmdb_include_adult: form.value.tmdb_include_adult ? 'true' : 'false',
+      metatube_enabled: form.value.metatube_enabled ? 'true' : 'false',
+      metatube_proxy_url: form.value.metatube_proxy_url,
       watched_threshold: form.value.watched_threshold,
     }
     if (form.value.tmdb_api_key.trim()) {
@@ -160,11 +166,23 @@ async function testTMDB() {
           <el-input v-model="form.watched_threshold" />
         </el-form-item>
 
-        <el-form-item label="成人内容检索">
+        <el-form-item label="成人内容检索（TMDB）">
           <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
             <el-switch v-model="form.tmdb_include_adult" active-text="允许检索 TMDB 成人条目" />
-            <span class="muted">对应 TMDB include_adult 参数；注：TMDB 仅收录部分成人电影，未收录的商业番号将自动保留本地片名并截帧生成封面</span>
+            <span class="muted">对应 TMDB include_adult 参数</span>
           </div>
+        </el-form-item>
+
+        <el-divider content-position="left">内置 MetaTube 番号刮削引擎（单容器内嵌，无需额外部署容器）</el-divider>
+
+        <el-form-item label="启用 MetaTube 自动识别番号">
+          <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <el-switch v-model="form.metatube_enabled" active-text="命中番号格式时优先通过内置 MetaTube 刮削（DMM / JavBus / Jav321 / FC2 等）" />
+          </div>
+        </el-form-item>
+
+        <el-form-item label="MetaTube 网络代理地址（留空则自动复用上方 TMDB 网络代理）">
+          <el-input v-model="form.metatube_proxy_url" placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:7891（留空复用上方代理）" />
         </el-form-item>
 
         <div style="display: flex; gap: 10px; margin-top: 8px;">

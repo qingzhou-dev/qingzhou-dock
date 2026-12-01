@@ -12,6 +12,7 @@ RUN npm run build
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
 ARG TARGETOS=linux
 ARG TARGETARCH
+ENV GOTOOLCHAIN=auto
 WORKDIR /src
 
 COPY go.mod go.sum ./

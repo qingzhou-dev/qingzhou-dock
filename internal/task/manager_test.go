@@ -341,6 +341,108 @@ func TestRescrapeLibraryAfterTMDBConfigFix(t *testing.T) {
 	}
 }
 
+type stubMetaTubeScraper struct {
+	enabled bool
+}
+
+func (s *stubMetaTubeScraper) Enabled() bool { return s.enabled }
+func (s *stubMetaTubeScraper) UpdateConfig(cfg scraper.MetaTubeConfig) error {
+	s.enabled = cfg.Enabled
+	return nil
+}
+func (s *stubMetaTubeScraper) SearchMovie(_ context.Context, keyword string) ([]scraper.MetaTubeSearchResult, error) {
+	if keyword == "SONE-979" {
+		return []scraper.MetaTubeSearchResult{
+			{
+				ProviderID: "JavBus:SONE-979",
+				Provider:   "JavBus",
+				ID:         "SONE-979",
+				Number:     "SONE-979",
+				Title:      "サンプル作品タイトル",
+				Year:       2026,
+			},
+		}, nil
+	}
+	return nil, nil
+}
+func (s *stubMetaTubeScraper) GetMovie(_ context.Context, rawProviderID string) (*scraper.MetaTubeMovieDetails, error) {
+	return &scraper.MetaTubeMovieDetails{
+		ProviderID:  rawProviderID,
+		Number:      "SONE-979",
+		Title:       "サンプル作品タイトル",
+		Summary:     "详情简介",
+		ReleaseDate: "2026-01-15",
+		Year:        2026,
+		RuntimeSec:  7200,
+		Score:       8.9,
+		Director:    "测试导演",
+		Maker:       "S1 NO.1 STYLE",
+		Actors:      []string{"测试女优A"},
+		Genres:      []string{"单体作品", "高清"},
+	}, nil
+}
+func (s *stubMetaTubeScraper) GetMoviePrimaryPosterBytes(_ context.Context, _ string) ([]byte, error) {
+	return []byte("MT_POSTER_JPEG"), nil
+}
+func (s *stubMetaTubeScraper) GetMovieBackdropBytes(_ context.Context, _ string) ([]byte, error) {
+	return []byte("MT_BACKDROP_JPEG"), nil
+}
+func (s *stubMetaTubeScraper) LookupActorAvatarAndProfile(_ context.Context, name string) (*scraper.MetaTubeActorDetails, []byte, error) {
+	return &scraper.MetaTubeActorDetails{
+		ProviderID: "Gfriends:" + name,
+		Name:       name,
+		Summary:    "女优简介",
+	}, []byte("MT_ACTOR_JPEG"), nil
+}
+
+func TestMetaTubeEmbeddedScrapeAndRescrape(t *testing.T) {
+	tmp := t.TempDir()
+	mediaRoot := filepath.Join(tmp, "jav")
+	_ = os.MkdirAll(mediaRoot, 0o755)
+	_ = os.WriteFile(filepath.Join(mediaRoot, "SONE-979.2026.1080p.DMM.WEB-DL.mkv"), []byte("video-bytes"), 0o644)
+
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := repository.NewStore(db)
+	ctx := context.Background()
+
+	mount, _ := store.CreateMount(ctx, &model.StorageMount{Name: "jav", DriverType: model.DriverLocal, BasePath: mediaRoot})
+	lib, _ := store.CreateLibrary(ctx, &model.Library{Name: "JAV", MediaType: model.MediaTypeMovie, MountID: mount.ID, RootPaths: []string{""}})
+
+	tmdbClient, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := NewManager(store, tmdbClient, imgCache, &stubProber{}, &stubFrameExtractor{})
+	mgr.SetMetaTube(&stubMetaTubeScraper{enabled: true})
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	tk, err := mgr.EnqueueLibraryScan(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk.ID)
+
+	items, _, err := store.ListMediaItems(ctx, repository.ItemFilter{LibraryID: lib.ID})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("expected 1 MetaTube item, got %+v (%v)", items, err)
+	}
+	item := items[0]
+	if item.MatchStatus != model.MatchMatched || item.IMDBID != "metatube:JavBus:SONE-979" {
+		t.Fatalf("expected MatchMatched with metatube provider id, got %+v", item)
+	}
+	if item.PosterPath == "" || item.BackdropPath == "" {
+		t.Fatalf("expected cached MetaTube poster and backdrop, got %+v", item)
+	}
+
+	detail, err := store.GetItemDetail(ctx, 0, item.ID)
+	if err != nil || len(detail.Genres) != 2 || len(detail.Credits) != 2 {
+		t.Fatalf("expected 2 genres and 2 credits (1 actor + 1 director), got genres=%d credits=%d err=%v", len(detail.Genres), len(detail.Credits), err)
+	}
+}
+
 func waitForTask(t *testing.T, store *repository.Store, taskID int64) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
