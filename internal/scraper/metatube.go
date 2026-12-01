@@ -365,7 +365,10 @@ func (c *MetaTubeClient) searchMovieWithTrace(ctx context.Context, keyword, acti
 				DurationMs: r.dur.Milliseconds(),
 			}
 			if r.err != nil {
-				if errors.Is(r.err, mtprovider.ErrInfoNotFound) || errors.Is(r.err, mtprovider.ErrInvalidKeyword) {
+				if errors.Is(r.err, mtprovider.ErrInfoNotFound) ||
+					errors.Is(r.err, mtprovider.ErrInvalidKeyword) ||
+					errors.Is(r.err, mtprovider.ErrInvalidID) ||
+					errors.Is(r.err, mtprovider.ErrInvalidURL) {
 					st.Status = "miss"
 				} else {
 					st.Status = "error"
