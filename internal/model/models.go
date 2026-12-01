@@ -112,10 +112,11 @@ type MediaItem struct {
 	IMDBID        string      `json:"imdb_id"`
 	PosterPath    string      `json:"poster_path"`
 	BackdropPath  string      `json:"backdrop_path"`
-	LockedFields  []string    `json:"locked_fields"`
-	MatchStatus   MatchStatus `json:"match_status"`
-	CreatedAt     time.Time   `json:"created_at"`
-	UpdatedAt     time.Time   `json:"updated_at"`
+	LockedFields  []string       `json:"locked_fields"`
+	MatchStatus   MatchStatus    `json:"match_status"`
+	UserData      *UserMediaData `json:"user_data,omitempty"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
 }
 
 type SourceType string
@@ -226,15 +227,17 @@ type Collection struct {
 }
 
 type UserMediaData struct {
-	UserID       int64      `json:"user_id"`
-	MediaItemID  int64      `json:"media_item_id"`
-	PositionSec  int        `json:"position_sec"`
-	DurationSec  int        `json:"duration_sec"`
-	IsWatched    bool       `json:"is_watched"`
-	WatchCount   int        `json:"watch_count"`
-	IsFavorite   bool       `json:"is_favorite"`
-	LastPlayedAt *time.Time `json:"last_played_at,omitempty"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	UserID          int64      `json:"user_id"`
+	MediaItemID     int64      `json:"media_item_id"`
+	PositionSec     int        `json:"position_sec"`
+	DurationSec     int        `json:"duration_sec"`
+	IsWatched       bool       `json:"is_watched"`
+	WatchCount      int        `json:"watch_count"`
+	IsFavorite      bool       `json:"is_favorite"`
+	WatchedEpisodes int        `json:"watched_episodes,omitempty"`
+	TotalEpisodes   int        `json:"total_episodes,omitempty"`
+	LastPlayedAt    *time.Time `json:"last_played_at,omitempty"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 type TaskStatus string

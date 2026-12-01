@@ -124,10 +124,26 @@
 - **响应**：
   ```json
   {
-    "items": [ { "id": 1, "library_id": 1, "item_type": "movie", "title": "盗梦空间", "year": 2010, "poster_path": "posters/movie_27205" } ],
+    "items": [
+      {
+        "id": 1,
+        "library_id": 1,
+        "item_type": "movie",
+        "title": "盗梦空间",
+        "year": 2010,
+        "poster_path": "posters/movie_27205",
+        "user_data": {
+          "position_sec": 300,
+          "duration_sec": 8880,
+          "is_watched": false,
+          "is_favorite": false
+        }
+      }
+    ],
     "total": 1
   }
   ```
+  > 注：`/api/v1/items`、`/api/v1/home/recent`、`/api/v1/collections/{id}`、`/api/v1/persons/{id}` 以及 `/api/v1/items/{id}` 的 `children` 均会按当前登录用户附带 `user_data`（存在观影记录或剧集分集进度时返回；剧集/季额外包含 `watched_episodes`、`total_episodes`）。
 
 ### 5.2 媒体条目详情
 - `GET /api/v1/items/{id}`（需 JWT）

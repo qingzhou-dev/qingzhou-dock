@@ -452,9 +452,12 @@ func (s *Store) GetItemDetail(ctx context.Context, userID, itemID int64) (*ItemD
 
 	// UserData
 	if userID > 0 {
-		ud, err := s.GetUserMediaData(ctx, userID, itemID)
-		if err == nil {
-			detail.UserData = ud
+		single := []model.MediaItem{detail.Item}
+		if err := s.AttachUserDataToItems(ctx, userID, single); err == nil && single[0].UserData != nil {
+			detail.UserData = single[0].UserData
+		}
+		if len(detail.Children) > 0 {
+			_ = s.AttachUserDataToItems(ctx, userID, detail.Children)
 		}
 	}
 
@@ -462,6 +465,130 @@ func (s *Store) GetItemDetail(ctx context.Context, userID, itemID int64) (*ItemD
 }
 
 // --- User Playback Progress, Favorites & Home Aggregations ---
+
+func (s *Store) AttachUserDataToItems(ctx context.Context, userID int64, items []model.MediaItem) error {
+	if userID <= 0 || len(items) == 0 {
+		return nil
+	}
+
+	itemIDs := make([]int64, 0, len(items))
+	var seriesIDs, seasonIDs []int64
+	for _, it := range items {
+		itemIDs = append(itemIDs, it.ID)
+		if it.ItemType == model.ItemSeries {
+			seriesIDs = append(seriesIDs, it.ID)
+		} else if it.ItemType == model.ItemSeason {
+			seasonIDs = append(seasonIDs, it.ID)
+		}
+	}
+
+	udMap := make(map[int64]*model.UserMediaData, len(items))
+	q, args := buildInClause(`
+		SELECT user_id, media_item_id, position_sec, duration_sec, is_watched, watch_count, is_favorite, last_played_at, updated_at
+		FROM user_media_data
+		WHERE user_id = ? AND media_item_id IN (%s)
+	`, itemIDs)
+	allArgs := append([]any{userID}, args...)
+	rows, err := s.db.QueryContext(ctx, q, allArgs...)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var ud model.UserMediaData
+		var watched, fav int
+		var lastPlayed sql.NullTime
+		if err := rows.Scan(
+			&ud.UserID, &ud.MediaItemID, &ud.PositionSec, &ud.DurationSec,
+			&watched, &ud.WatchCount, &fav, &lastPlayed, &ud.UpdatedAt,
+		); err != nil {
+			rows.Close()
+			return err
+		}
+		ud.IsWatched = watched == 1
+		ud.IsFavorite = fav == 1
+		if lastPlayed.Valid {
+			t := lastPlayed.Time
+			ud.LastPlayedAt = &t
+		}
+		copyUD := ud
+		udMap[ud.MediaItemID] = &copyUD
+	}
+	rows.Close()
+
+	type epCount struct {
+		watched int
+		total   int
+	}
+	epCounts := make(map[int64]epCount)
+
+	if len(seriesIDs) > 0 {
+		sq, sargs := buildInClause(`
+			SELECT season.parent_id AS series_id,
+			       COUNT(ep.id) AS total_ep,
+			       SUM(CASE WHEN COALESCE(u.is_watched, 0) = 1 THEN 1 ELSE 0 END) AS watched_ep
+			FROM media_items season
+			JOIN media_items ep ON ep.parent_id = season.id AND ep.item_type = 'episode' AND ep.season_number > 0
+			LEFT JOIN user_media_data u ON u.media_item_id = ep.id AND u.user_id = ?
+			WHERE season.item_type = 'season' AND season.parent_id IN (%s)
+			GROUP BY season.parent_id
+		`, seriesIDs)
+		sAllArgs := append([]any{userID}, sargs...)
+		if sRows, err := s.db.QueryContext(ctx, sq, sAllArgs...); err == nil {
+			for sRows.Next() {
+				var sid int64
+				var c epCount
+				if err := sRows.Scan(&sid, &c.total, &c.watched); err == nil {
+					epCounts[sid] = c
+				}
+			}
+			sRows.Close()
+		}
+	}
+
+	if len(seasonIDs) > 0 {
+		kq, kargs := buildInClause(`
+			SELECT ep.parent_id AS season_id,
+			       COUNT(ep.id) AS total_ep,
+			       SUM(CASE WHEN COALESCE(u.is_watched, 0) = 1 THEN 1 ELSE 0 END) AS watched_ep
+			FROM media_items ep
+			LEFT JOIN user_media_data u ON u.media_item_id = ep.id AND u.user_id = ?
+			WHERE ep.item_type = 'episode' AND ep.parent_id IN (%s)
+			GROUP BY ep.parent_id
+		`, seasonIDs)
+		kAllArgs := append([]any{userID}, kargs...)
+		if kRows, err := s.db.QueryContext(ctx, kq, kAllArgs...); err == nil {
+			for kRows.Next() {
+				var kid int64
+				var c epCount
+				if err := kRows.Scan(&kid, &c.total, &c.watched); err == nil {
+					epCounts[kid] = c
+				}
+			}
+			kRows.Close()
+		}
+	}
+
+	for i := range items {
+		ud := udMap[items[i].ID]
+		if c, ok := epCounts[items[i].ID]; ok && c.total > 0 {
+			if ud == nil {
+				ud = &model.UserMediaData{
+					UserID:      userID,
+					MediaItemID: items[i].ID,
+				}
+			}
+			ud.WatchedEpisodes = c.watched
+			ud.TotalEpisodes = c.total
+			if c.watched >= c.total {
+				ud.IsWatched = true
+			}
+		}
+		if ud != nil {
+			items[i].UserData = ud
+		}
+	}
+	return nil
+}
 
 func (s *Store) GetUserMediaData(ctx context.Context, userID, mediaItemID int64) (*model.UserMediaData, error) {
 	var ud model.UserMediaData
@@ -518,7 +645,13 @@ func (s *Store) SetWatched(ctx context.Context, userID, mediaItemID int64, watch
 	if watched {
 		w = 1
 	}
-	_, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	upsertSQL := `
 		INSERT INTO user_media_data(user_id, media_item_id, position_sec, is_watched, watch_count, last_played_at, updated_at)
 		VALUES(?, ?, 0, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 		ON CONFLICT(user_id, media_item_id) DO UPDATE SET
@@ -526,8 +659,43 @@ func (s *Store) SetWatched(ctx context.Context, userID, mediaItemID int64, watch
 			is_watched = excluded.is_watched,
 			watch_count = CASE WHEN excluded.is_watched = 1 AND user_media_data.is_watched = 0 THEN user_media_data.watch_count + 1 ELSE user_media_data.watch_count END,
 			updated_at = CURRENT_TIMESTAMP
-	`, userID, mediaItemID, w, w)
-	return err
+	`
+	if _, err := tx.ExecContext(ctx, upsertSQL, userID, mediaItemID, w, w); err != nil {
+		return err
+	}
+
+	var itemType string
+	if err := tx.QueryRowContext(ctx, `SELECT item_type FROM media_items WHERE id = ?`, mediaItemID).Scan(&itemType); err == nil {
+		var childRows *sql.Rows
+		if itemType == string(model.ItemSeries) {
+			childRows, err = tx.QueryContext(ctx, `
+				SELECT ep.id FROM media_items ep
+				JOIN media_items season ON season.id = ep.parent_id
+				WHERE season.parent_id = ? AND ep.item_type = 'episode'
+			`, mediaItemID)
+		} else if itemType == string(model.ItemSeason) {
+			childRows, err = tx.QueryContext(ctx, `
+				SELECT id FROM media_items WHERE parent_id = ? AND item_type = 'episode'
+			`, mediaItemID)
+		}
+		if err == nil && childRows != nil {
+			var childIDs []int64
+			for childRows.Next() {
+				var cid int64
+				if err := childRows.Scan(&cid); err == nil {
+					childIDs = append(childIDs, cid)
+				}
+			}
+			childRows.Close()
+			for _, cid := range childIDs {
+				if _, err := tx.ExecContext(ctx, upsertSQL, userID, cid, w, w); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	return tx.Commit()
 }
 
 func (s *Store) SetFavorite(ctx context.Context, userID, mediaItemID int64, fav bool) error {

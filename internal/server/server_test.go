@@ -251,6 +251,59 @@ func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
 	if clearMT["cleared"] != true {
 		t.Fatalf("expected metatube logs cleared, got %+v", clearMT)
 	}
+
+	// 12. UserData (watched status & progress) is attached to /items, /home/recent, and series/season children
+	_ = doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/playback/progress", adminToken, map[string]any{
+		"item_id": mv.ID, "position_sec": 300, "duration_sec": 1000,
+	}, http.StatusOK)
+
+	series, _ := store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID: libID, ItemType: model.ItemSeries, Title: "Test Series", MatchStatus: model.MatchManual,
+	})
+	season1, _ := store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID: libID, ItemType: model.ItemSeason, ParentID: &series.ID, SeasonNumber: 1, Title: "Season 1",
+	})
+	ep1, _ := store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID: libID, ItemType: model.ItemEpisode, ParentID: &season1.ID, SeasonNumber: 1, EpisodeNumber: 1, Title: "Ep 1",
+	})
+	_, _ = store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID: libID, ItemType: model.ItemEpisode, ParentID: &season1.ID, SeasonNumber: 1, EpisodeNumber: 2, Title: "Ep 2",
+	})
+	_ = doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/items/"+strconv.FormatInt(ep1.ID, 10)+"/watched", adminToken, map[string]bool{
+		"watched": true,
+	}, http.StatusOK)
+
+	itemsRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items", adminToken, nil, http.StatusOK)
+	listRaw, _ := itemsRes["items"].([]any)
+	foundMovieProgress := false
+	foundSeriesProgress := false
+	for _, raw := range listRaw {
+		m, _ := raw.(map[string]any)
+		ud, _ := m["user_data"].(map[string]any)
+		if ud == nil {
+			continue
+		}
+		if int64(m["id"].(float64)) == mv.ID && int(ud["position_sec"].(float64)) == 300 && ud["is_watched"] == false {
+			foundMovieProgress = true
+		}
+		if int64(m["id"].(float64)) == series.ID && int(ud["watched_episodes"].(float64)) == 1 && int(ud["total_episodes"].(float64)) == 2 {
+			foundSeriesProgress = true
+		}
+	}
+	if !foundMovieProgress || !foundSeriesProgress {
+		t.Fatalf("expected user_data on /api/v1/items (movie=%v, series=%v): %+v", foundMovieProgress, foundSeriesProgress, listRaw)
+	}
+
+	seasonDetail := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items/"+strconv.FormatInt(season1.ID, 10), adminToken, nil, http.StatusOK)
+	childrenRaw, _ := seasonDetail["children"].([]any)
+	if len(childrenRaw) != 2 {
+		t.Fatalf("expected 2 episodes in season detail, got %+v", childrenRaw)
+	}
+	ep1Map, _ := childrenRaw[0].(map[string]any)
+	ep1UD, _ := ep1Map["user_data"].(map[string]any)
+	if ep1UD == nil || ep1UD["is_watched"] != true {
+		t.Fatalf("expected ep1 user_data.is_watched=true in season detail children, got %+v", ep1Map)
+	}
 }
 
 func doJSON(t *testing.T, client *http.Client, method, urlStr, bearer string, body any, expectStatus int) map[string]any {

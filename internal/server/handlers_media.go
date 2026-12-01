@@ -44,6 +44,9 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if items == nil {
+		items = []repository.HomeItem{}
+	}
 	writeJSON(w, http.StatusOK, items)
 }
 
@@ -59,6 +62,9 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if items == nil {
+		items = []repository.HomeItem{}
 	}
 	writeJSON(w, http.StatusOK, items)
 }
@@ -80,6 +86,10 @@ func (s *Server) handleRecentItems(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if items == nil {
+		items = []model.MediaItem{}
+	}
+	_ = s.store.AttachUserDataToItems(r.Context(), u.ID, items)
 	writeJSON(w, http.StatusOK, items)
 }
 
@@ -123,6 +133,7 @@ func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []model.MediaItem{}
 	}
+	_ = s.store.AttachUserDataToItems(r.Context(), u.ID, items)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 		"total": total,
@@ -302,6 +313,10 @@ func (s *Server) handleGetCollectionDetail(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "collection not found")
 		return
 	}
+	if items == nil {
+		items = []model.MediaItem{}
+	}
+	_ = s.store.AttachUserDataToItems(r.Context(), u.ID, items)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"collection": col,
 		"items":      items,
@@ -341,6 +356,10 @@ func (s *Server) handleGetPersonDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "person not found")
 		return
 	}
+	if items == nil {
+		items = []model.MediaItem{}
+	}
+	_ = s.store.AttachUserDataToItems(r.Context(), u.ID, items)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"person": person,
 		"items":  items,
