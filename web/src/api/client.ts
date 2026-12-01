@@ -328,17 +328,23 @@ export const api = {
   scanLibrary: (id: number, force = false) =>
     request<ScanTask>(`/api/v1/admin/libraries/${id}/scan${force ? '?force=true' : ''}`, { method: 'POST' }),
 
-  listUnmatched: () => request<{ items: MediaItem[]; total: number }>('/api/v1/admin/unmatched'),
-  listItems: (q = '', libraryId = 0) => {
+  listUnmatched: (limit = 20, offset = 0) =>
+    request<{ items: MediaItem[]; total: number }>(`/api/v1/admin/unmatched?limit=${limit}&offset=${offset}`),
+  listItems: (q = '', libraryId = 0, limit = 20, offset = 0, matchStatus = '') => {
     const params = new URLSearchParams()
     if (q) params.set('q', q)
     if (libraryId > 0) params.set('library_id', String(libraryId))
+    if (matchStatus) params.set('match_status', matchStatus)
+    params.set('limit', String(limit))
+    params.set('offset', String(offset))
     return request<{ items: MediaItem[]; total: number }>(`/api/v1/items?${params.toString()}`)
   },
   getItemDetail: (id: number) => request<ItemDetail>(`/api/v1/items/${id}`),
-  listPersons: (q = '') => {
+  listPersons: (q = '', limit = 24, offset = 0) => {
     const params = new URLSearchParams()
     if (q) params.set('q', q)
+    params.set('limit', String(limit))
+    params.set('offset', String(offset))
     return request<{ items: Person[]; total: number }>(`/api/v1/persons?${params.toString()}`)
   },
   getPersonDetail: (id: number) => request<{ person: Person; items: MediaItem[] }>(`/api/v1/persons/${id}`),

@@ -7,6 +7,7 @@ import {
   imageUrl,
   tmdbPreviewUrl,
   type ItemDetail,
+  type Library,
   type MediaItem,
   type Person,
   type TMDBSearchResult,
@@ -15,6 +16,13 @@ import {
 const tab = ref<'unmatched' | 'all' | 'persons'>('unmatched')
 const query = ref('')
 const personQuery = ref('')
+const filterLibraryId = ref<number>(0)
+const filterStatus = ref('')
+const libraries = ref<Library[]>([])
+const loading = ref(false)
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
 const items = ref<MediaItem[]>([])
 const persons = ref<Person[]>([])
 
@@ -61,27 +69,45 @@ const lockOptions = [
 ]
 
 async function load() {
+  loading.value = true
+  const offset = (page.value - 1) * pageSize.value
   try {
     if (tab.value === 'unmatched') {
-      const res = await api.listUnmatched()
-      items.value = res.items
+      const res = await api.listUnmatched(pageSize.value, offset)
+      items.value = res.items || []
+      total.value = res.total || 0
     } else if (tab.value === 'all') {
-      const res = await api.listItems(query.value)
-      items.value = res.items
+      const res = await api.listItems(query.value.trim(), filterLibraryId.value, pageSize.value, offset, filterStatus.value)
+      items.value = res.items || []
+      total.value = res.total || 0
     } else {
-      const res = await api.listPersons(personQuery.value)
-      persons.value = res.items
+      const res = await api.listPersons(personQuery.value.trim(), pageSize.value, offset)
+      persons.value = res.items || []
+      total.value = res.total || 0
     }
   } catch (e: any) {
     ElMessage.error(e.message)
+  } finally {
+    loading.value = false
   }
+}
+
+function onTabChange() {
+  page.value = 1
+  load()
+}
+
+function onSearch() {
+  page.value = 1
+  load()
 }
 
 onMounted(async () => {
   await load()
   try {
-    const s = await api.getSettings()
+    const [s, libs] = await Promise.all([api.getSettings(), api.listLibraries()])
     tmdbIncludeAdult.value = s.tmdb_include_adult === 'true'
+    libraries.value = libs || []
   } catch {
     // non-admin or settings unavailable
   }
@@ -270,24 +296,35 @@ function creditLabel(t: string): string {
 
     <el-card class="section-card">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 12px;">
-        <el-radio-group v-model="tab" @change="load">
+        <el-radio-group v-model="tab" @change="onTabChange">
           <el-radio-button value="unmatched">待人工匹配</el-radio-button>
           <el-radio-button value="all">全部媒体</el-radio-button>
           <el-radio-button value="persons">演职员库</el-radio-button>
         </el-radio-group>
 
-        <div v-if="tab === 'all'" style="display: flex; gap: 8px;">
-          <el-input v-model="query" placeholder="搜索片名 / 简介…" style="width: 240px;" clearable @keyup.enter="load" />
-          <el-button :icon="Search" @click="load">搜索</el-button>
+        <div v-if="tab === 'all'" style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <el-select v-model="filterLibraryId" placeholder="全部媒体库" style="width: 150px;" @change="onSearch">
+            <el-option label="全部媒体库" :value="0" />
+            <el-option v-for="l in libraries" :key="l.id" :label="l.name" :value="l.id" />
+          </el-select>
+          <el-select v-model="filterStatus" placeholder="全部状态" clearable style="width: 130px;" @change="onSearch">
+            <el-option label="全部状态" value="" />
+            <el-option label="已刮削" value="matched" />
+            <el-option label="已手动匹配" value="manual" />
+            <el-option label="本地视频" value="local" />
+            <el-option label="待确认" value="unmatched" />
+          </el-select>
+          <el-input v-model="query" placeholder="搜索片名 / 简介…" style="width: 220px;" clearable @keyup.enter="onSearch" @clear="onSearch" />
+          <el-button :icon="Search" @click="onSearch">搜索</el-button>
         </div>
         <div v-if="tab === 'persons'" style="display: flex; gap: 8px;">
-          <el-input v-model="personQuery" placeholder="搜索演员 / 导演姓名…" style="width: 240px;" clearable @keyup.enter="load" />
-          <el-button :icon="Search" @click="load">搜索</el-button>
+          <el-input v-model="personQuery" placeholder="搜索演员 / 导演姓名…" style="width: 240px;" clearable @keyup.enter="onSearch" @clear="onSearch" />
+          <el-button :icon="Search" @click="onSearch">搜索</el-button>
         </div>
       </div>
 
       <!-- Media Items Table -->
-      <el-table v-if="tab !== 'persons'" :data="items" empty-text="暂无媒体条目">
+      <el-table v-if="tab !== 'persons'" v-loading="loading" :data="items" empty-text="暂无媒体条目">
         <el-table-column label="海报" width="76">
           <template #default="{ row }">
             <el-image
@@ -356,7 +393,7 @@ function creditLabel(t: string): string {
       </el-table>
 
       <!-- Persons Grid / Table -->
-      <div v-else>
+      <div v-else v-loading="loading">
         <el-empty v-if="persons.length === 0" description="暂无演职员数据（刮削电影或剧集后会自动入库）" />
         <el-row v-else :gutter="14">
           <el-col v-for="p in persons" :key="p.id" :xs="12" :sm="8" :md="6" :lg="4" style="margin-bottom: 14px;">
@@ -375,6 +412,18 @@ function creditLabel(t: string): string {
             </el-card>
           </el-col>
         </el-row>
+      </div>
+
+      <div v-if="total > 0" style="margin-top: 16px; display: flex; justify-content: flex-end;">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :total="total"
+          :page-sizes="[20, 48, 100]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="load"
+          @size-change="onSearch"
+        />
       </div>
     </el-card>
 
