@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/mem"
+	gnet "github.com/shirou/gopsutil/v4/net"
 )
 
 // DiskStat represents capacity usage for a data directory or mounted media storage path.
@@ -41,6 +43,10 @@ type SystemStats struct {
 	MemPercent       float64    `json:"mem_percent"`
 	GoAllocBytes     uint64     `json:"go_alloc_bytes"`
 	Goroutines       int        `json:"goroutines"`
+	NetRxBytes       uint64     `json:"net_rx_bytes"`
+	NetTxBytes       uint64     `json:"net_tx_bytes"`
+	NetRxBps         float64    `json:"net_rx_bps"`
+	NetTxBps         float64    `json:"net_tx_bps"`
 	Disks            []DiskStat `json:"disks"`
 }
 
@@ -52,12 +58,18 @@ type MountPath struct {
 
 // Collector samples host CPU, memory, and disk statistics without blocking HTTP requests.
 type Collector struct {
-	startedAt time.Time
-	mu        sync.Mutex
-	lastCPU   float64
-	lastCheck time.Time
-	cpuModel  string
-	cpuCores  int
+	startedAt   time.Time
+	mu          sync.Mutex
+	lastCPU     float64
+	lastCheck   time.Time
+	lastNetTime time.Time
+	lastRxBytes uint64
+	lastTxBytes uint64
+	lastRxBps   float64
+	lastTxBps   float64
+	hasNetPrev  bool
+	cpuModel    string
+	cpuCores    int
 }
 
 // NewCollector initializes a Collector and primes initial CPU counters.
@@ -113,6 +125,8 @@ func (c *Collector) Collect(ctx context.Context, mountPaths []MountPath) SystemS
 	runtime.ReadMemStats(&ms)
 	stats.GoAllocBytes = ms.Alloc
 
+	stats.NetRxBytes, stats.NetTxBytes, stats.NetRxBps, stats.NetTxBps = c.sampleNet(ctx)
+
 	seenPaths := make(map[string]bool)
 	for _, mp := range mountPaths {
 		if mp.Path == "" {
@@ -153,4 +167,62 @@ func (c *Collector) sampleCPU(ctx context.Context) float64 {
 		c.lastCheck = time.Now()
 	}
 	return c.lastCPU
+}
+
+func isLoopbackNIC(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "lo" || strings.HasPrefix(lower, "lo") {
+		return len(lower) == 2 || (lower[2] >= '0' && lower[2] <= '9')
+	}
+	return false
+}
+
+func (c *Collector) sampleNet(ctx context.Context) (uint64, uint64, float64, float64) {
+	counters, err := gnet.IOCountersWithContext(ctx, true)
+	if err != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.lastRxBytes, c.lastTxBytes, c.lastRxBps, c.lastTxBps
+	}
+
+	var rx, tx uint64
+	for _, nic := range counters {
+		if isLoopbackNIC(nic.Name) {
+			continue
+		}
+		rx += nic.BytesRecv
+		tx += nic.BytesSent
+	}
+
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if !c.hasNetPrev {
+		c.hasNetPrev = true
+		c.lastNetTime = now
+		c.lastRxBytes = rx
+		c.lastTxBytes = tx
+		return rx, tx, 0, 0
+	}
+
+	elapsed := now.Sub(c.lastNetTime).Seconds()
+	if elapsed < 1.5 {
+		return rx, tx, c.lastRxBps, c.lastTxBps
+	}
+
+	if rx >= c.lastRxBytes {
+		c.lastRxBps = float64(rx-c.lastRxBytes) / elapsed
+	} else {
+		c.lastRxBps = 0
+	}
+	if tx >= c.lastTxBytes {
+		c.lastTxBps = float64(tx-c.lastTxBytes) / elapsed
+	} else {
+		c.lastTxBps = 0
+	}
+	c.lastRxBytes = rx
+	c.lastTxBytes = tx
+	c.lastNetTime = now
+	return rx, tx, c.lastRxBps, c.lastTxBps
 }

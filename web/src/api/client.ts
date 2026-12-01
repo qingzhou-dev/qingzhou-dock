@@ -254,7 +254,49 @@ export interface SystemStats {
   mem_percent: number
   go_alloc_bytes: number
   goroutines: number
+  net_rx_bytes: number
+  net_tx_bytes: number
+  net_rx_bps: number
+  net_tx_bps: number
   disks: DiskStat[]
+}
+
+export interface TrafficStats {
+  http_in_bytes: number
+  http_out_bytes: number
+  http_in_bps: number
+  http_out_bps: number
+  stream_out_bytes: number
+  stream_out_bps: number
+  active_stream_count: number
+  active_connections: number
+}
+
+export interface ActiveStream {
+  session_key: string
+  user_id: number
+  username: string
+  client_ip: string
+  user_agent: string
+  media_item_id: number
+  title: string
+  original_title?: string
+  item_type?: string
+  season_number?: number
+  episode_number?: number
+  source_id: number
+  rel_path: string
+  resolution?: string
+  video_codec?: string
+  file_size?: number
+  position_sec: number
+  duration_sec: number
+  bytes_sent: number
+  current_bps: number
+  active_connections: number
+  status: string
+  started_at: string
+  last_active_at: string
 }
 
 export interface MediaOverviewStats {
@@ -445,7 +487,14 @@ export const api = {
     }>(`/api/v1/admin/settings/test-metatube?q=${encodeURIComponent(q)}`, { method: 'POST' }),
 
   listTasks: () => request<ScanTask[]>('/api/v1/admin/tasks'),
-  systemStats: () => request<{ system: SystemStats; media: MediaOverviewStats }>('/api/v1/admin/system/stats'),
+  systemStats: () =>
+    request<{
+      system: SystemStats
+      media: MediaOverviewStats
+      traffic?: TrafficStats
+      active_streams?: ActiveStream[]
+    }>('/api/v1/admin/system/stats'),
+  traffic: () => request<{ traffic: TrafficStats; active_streams: ActiveStream[] }>('/api/v1/admin/traffic'),
   listAuditLogs: (params: { category?: string; status?: string; q?: string; limit?: number; offset?: number } = {}) => {
     const qs = new URLSearchParams()
     if (params.category) qs.set('category', params.category)

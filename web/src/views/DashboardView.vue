@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Refresh, Cpu, Monitor, Collection, Warning, Folder } from '@element-plus/icons-vue'
+import { Refresh, Cpu, Monitor, Collection, Warning, Folder, VideoPlay, Download, Upload } from '@element-plus/icons-vue'
 import {
   api,
   getToken,
+  type ActiveStream,
   type MediaOverviewStats,
   type ScanTask,
   type SystemStats,
+  type TrafficStats,
 } from '../api/client'
 
 const router = useRouter()
@@ -23,6 +25,17 @@ const media = ref<MediaOverviewStats>({
   source_count: 0,
   total_media_bytes: 0,
 })
+const traffic = ref<TrafficStats>({
+  http_in_bytes: 0,
+  http_out_bytes: 0,
+  http_in_bps: 0,
+  http_out_bps: 0,
+  stream_out_bytes: 0,
+  stream_out_bps: 0,
+  active_stream_count: 0,
+  active_connections: 0,
+})
+const activeStreams = ref<ActiveStream[]>([])
 const sseConnected = ref(false)
 
 let es: EventSource | null = null
@@ -32,12 +45,16 @@ async function loadStats() {
   const res = await api.systemStats()
   system.value = res.system
   media.value = res.media
+  if (res.traffic) traffic.value = res.traffic
+  activeStreams.value = res.active_streams || []
 }
 
 async function loadAll() {
   const [statsRes, tks] = await Promise.all([api.systemStats(), api.listTasks()])
   system.value = statsRes.system
   media.value = statsRes.media
+  if (statsRes.traffic) traffic.value = statsRes.traffic
+  activeStreams.value = statsRes.active_streams || []
   tasks.value = tks
 }
 
@@ -90,6 +107,41 @@ function usageColor(pct: number): string {
   if (pct >= 85) return '#ef4444'
   if (pct >= 70) return '#f59e0b'
   return '#0ea5e9'
+}
+
+function formatRate(bps: number): string {
+  return `${formatBytes(bps)}/s`
+}
+
+function formatTimecode(sec: number): string {
+  if (!sec || sec <= 0) return '00:00'
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = Math.floor(sec % 60)
+  const mm = String(m).padStart(2, '0')
+  const ss = String(s).padStart(2, '0')
+  return h > 0 ? `${String(h).padStart(2, '0')}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+function playbackPct(s: ActiveStream): number {
+  if (!s.duration_sec || s.duration_sec <= 0) return 0
+  return Math.min(100, Math.round((s.position_sec / s.duration_sec) * 100))
+}
+
+function streamTitle(s: ActiveStream): string {
+  if (s.season_number && s.episode_number) {
+    const code = `S${String(s.season_number).padStart(2, '0')}E${String(s.episode_number).padStart(2, '0')}`
+    return `${s.title || `媒体 #${s.media_item_id}`} · ${code}`
+  }
+  return s.title || s.rel_path || `媒体 #${s.media_item_id}`
+}
+
+function formatRelativeTime(isoStr: string): string {
+  if (!isoStr) return '-'
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(isoStr).getTime()) / 1000))
+  if (diffSec < 3) return '刚刚'
+  if (diffSec < 60) return `${diffSec} 秒前`
+  return `${Math.floor(diffSec / 60)} 分前`
 }
 
 const cpuPct = computed(() => Math.min(100, Math.round((system.value?.cpu_percent || 0) * 10) / 10))
@@ -212,6 +264,160 @@ onUnmounted(() => {
         </el-card>
       </el-col>
     </el-row>
+
+    <!-- Traffic & Active Playback Section -->
+    <el-row :gutter="16" style="margin-bottom: 20px;">
+      <el-col :xs="24" :lg="12" style="margin-bottom: 12px;">
+        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+          <template #header>
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <span style="font-weight: 600;">主机网卡进出口流量</span>
+              <span class="muted">非回环网卡汇总</span>
+            </div>
+          </template>
+          <el-row :gutter="12">
+            <el-col :span="12">
+              <div class="sub-box" style="margin-bottom: 0; padding: 12px 14px;">
+                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+                  <el-icon color="#22c55e"><Download /></el-icon>
+                  <span class="muted">主机入站 (RX)</span>
+                </div>
+                <div style="font-size: 22px; font-weight: 700; color: #4ade80;">
+                  {{ formatRate(system?.net_rx_bps || 0) }}
+                </div>
+                <div class="muted" style="margin-top: 6px;">
+                  累计接收 {{ formatBytes(system?.net_rx_bytes || 0) }}
+                </div>
+              </div>
+            </el-col>
+            <el-col :span="12">
+              <div class="sub-box" style="margin-bottom: 0; padding: 12px 14px;">
+                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+                  <el-icon color="#38bdf8"><Upload /></el-icon>
+                  <span class="muted">主机出站 (TX)</span>
+                </div>
+                <div style="font-size: 22px; font-weight: 700; color: #38bdf8;">
+                  {{ formatRate(system?.net_tx_bps || 0) }}
+                </div>
+                <div class="muted" style="margin-top: 6px;">
+                  累计发送 {{ formatBytes(system?.net_tx_bytes || 0) }}
+                </div>
+              </div>
+            </el-col>
+          </el-row>
+        </el-card>
+      </el-col>
+
+      <el-col :xs="24" :lg="12" style="margin-bottom: 12px;">
+        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+          <template #header>
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <span style="font-weight: 600;">服务端口与串流分发流量</span>
+              <span class="muted">自进程启动累计</span>
+            </div>
+          </template>
+          <el-row :gutter="12">
+            <el-col :span="8">
+              <div class="sub-box" style="margin-bottom: 0; padding: 12px;">
+                <div class="muted" style="margin-bottom: 6px;">请求入口</div>
+                <div style="font-size: 18px; font-weight: 700;">
+                  {{ formatRate(traffic.http_in_bps) }}
+                </div>
+                <div class="muted" style="margin-top: 6px;">
+                  {{ formatBytes(traffic.http_in_bytes) }}
+                </div>
+              </div>
+            </el-col>
+            <el-col :span="8">
+              <div class="sub-box" style="margin-bottom: 0; padding: 12px;">
+                <div class="muted" style="margin-bottom: 6px;">总响应出口</div>
+                <div style="font-size: 18px; font-weight: 700; color: #818cf8;">
+                  {{ formatRate(traffic.http_out_bps) }}
+                </div>
+                <div class="muted" style="margin-top: 6px;">
+                  {{ formatBytes(traffic.http_out_bytes) }}
+                </div>
+              </div>
+            </el-col>
+            <el-col :span="8">
+              <div class="sub-box" style="margin-bottom: 0; padding: 12px;">
+                <div class="muted" style="margin-bottom: 6px;">媒体串流出口</div>
+                <div style="font-size: 18px; font-weight: 700; color: #f59e0b;">
+                  {{ formatRate(traffic.stream_out_bps) }}
+                </div>
+                <div class="muted" style="margin-top: 6px;">
+                  {{ formatBytes(traffic.stream_out_bytes) }}
+                </div>
+              </div>
+            </el-col>
+          </el-row>
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <!-- Active Playback Sessions -->
+    <el-card class="section-card">
+      <template #header>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <el-icon color="#22c55e"><VideoPlay /></el-icon>
+            <span style="font-weight: 600;">正在播放实时监控</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <el-tag size="small" :type="activeStreams.length > 0 ? 'success' : 'info'" effect="dark">
+              {{ activeStreams.length }} 个活跃播放
+            </el-tag>
+            <span class="muted">并发流连接 {{ traffic.active_connections }}</span>
+          </div>
+        </div>
+      </template>
+
+      <el-table :data="activeStreams" empty-text="当前暂无正在播放的客户端会话（支持 Range 串流与播放进度上报自动追踪）">
+        <el-table-column label="媒体内容" min-width="230">
+          <template #default="{ row }">
+            <div style="font-weight: 600;">{{ streamTitle(row) }}</div>
+            <div class="muted mono" style="font-size: 12px; margin-top: 2px;">
+              <span v-if="row.resolution">{{ row.resolution }}</span>
+              <span v-if="row.video_codec"> · {{ row.video_codec }}</span>
+              <span v-if="row.rel_path"> · {{ row.rel_path.split('/').pop() }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="用户 / 客户端" min-width="170">
+          <template #default="{ row }">
+            <div style="font-weight: 600;">{{ row.username || `用户 #${row.user_id}` }}</div>
+            <div class="muted mono" style="font-size: 12px;">{{ row.client_ip || '-' }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="播放进度" min-width="190">
+          <template #default="{ row }">
+            <div v-if="row.duration_sec > 0" style="display: flex; align-items: center; gap: 8px;">
+              <el-progress :percentage="playbackPct(row)" :show-text="false" style="width: 90px;" />
+              <span class="muted mono" style="font-size: 12px;">
+                {{ formatTimecode(row.position_sec) }} / {{ formatTimecode(row.duration_sec) }}
+              </span>
+            </div>
+            <span v-else class="muted mono">{{ formatTimecode(row.position_sec) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="实时流量 / 已传输" min-width="165">
+          <template #default="{ row }">
+            <div style="font-weight: 600; color: #38bdf8;">{{ formatRate(row.current_bps) }}</div>
+            <div class="muted" style="font-size: 12px;">已传 {{ formatBytes(row.bytes_sent) }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="150">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 'streaming' ? 'success' : 'primary'" size="small" effect="dark">
+              {{ row.status === 'streaming' ? '串流传输中' : '正在播放' }}
+            </el-tag>
+            <div class="muted" style="font-size: 12px; margin-top: 4px;">
+              {{ formatRelativeTime(row.last_active_at) }}
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
 
     <!-- Middle 2-Column Host & Storage + Media Summary -->
     <el-row :gutter="16" style="margin-bottom: 20px;">

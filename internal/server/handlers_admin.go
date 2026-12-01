@@ -951,10 +951,21 @@ func (s *Server) handleAdminSystemStats(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	trafficSnap, activeStreams := s.traffic.Snapshot()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"system": sysStats,
-		"media":  mediaStats,
+		"system":         sysStats,
+		"media":          mediaStats,
+		"traffic":        trafficSnap,
+		"active_streams": activeStreams,
+	})
+}
+
+func (s *Server) handleAdminTraffic(w http.ResponseWriter, _ *http.Request) {
+	trafficSnap, activeStreams := s.traffic.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"traffic":        trafficSnap,
+		"active_streams": activeStreams,
 	})
 }
 

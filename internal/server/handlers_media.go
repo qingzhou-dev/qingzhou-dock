@@ -235,6 +235,28 @@ func (s *Server) handleReportProgress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if s.traffic != nil {
+		dur := req.DurationSec
+		if dur <= 0 {
+			dur = ud.DurationSec
+		}
+		if dur <= 0 {
+			dur = item.RuntimeSec
+		}
+		s.traffic.UpdateProgress(StreamSessionInfo{
+			UserID:        u.ID,
+			Username:      u.Username,
+			ClientIP:      extractClientIP(r),
+			UserAgent:     r.UserAgent(),
+			MediaItemID:   item.ID,
+			Title:         item.Title,
+			OriginalTitle: item.OriginalTitle,
+			ItemType:      string(item.ItemType),
+			SeasonNumber:  item.SeasonNumber,
+			EpisodeNumber: item.EpisodeNumber,
+			DurationSec:   dur,
+		}, ud.PositionSec, dur)
+	}
 	writeJSON(w, http.StatusOK, ud)
 }
 

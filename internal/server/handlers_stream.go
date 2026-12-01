@@ -16,38 +16,81 @@ import (
 	"github.com/qingzhou-dev/qingzhou-dock/internal/storage"
 )
 
-func (s *Server) authorizeSourceStream(r *http.Request, sourceID int64) (*model.MediaSource, bool) {
+func (s *Server) authorizeSourceStream(r *http.Request, sourceID int64) (*model.MediaSource, *model.User, bool) {
 	src, err := s.store.GetMediaSource(r.Context(), sourceID)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 
 	if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
-		if _, err := s.store.ValidatePlaybackToken(r.Context(), auth.HashToken(tok), sourceID); err == nil {
-			return src, true
+		if userID, err := s.store.ValidatePlaybackToken(r.Context(), auth.HashToken(tok), sourceID); err == nil {
+			user, uErr := s.store.GetUserByID(r.Context(), userID)
+			if uErr != nil || user == nil {
+				user = &model.User{ID: userID}
+			}
+			return src, user, true
 		}
 	}
 
 	if jwtStr := extractBearerOrQueryToken(r); jwtStr != "" {
 		claims, err := auth.ParseJWT(s.jwtSecret, jwtStr)
 		if err != nil {
-			return nil, false
+			return nil, nil, false
 		}
 		user, err := s.store.GetUserByID(r.Context(), claims.UserID)
 		if err != nil || !user.IsActive {
-			return nil, false
+			return nil, nil, false
 		}
 		item, err := s.store.GetMediaItem(r.Context(), src.MediaItemID)
 		if err != nil {
-			return nil, false
+			return nil, nil, false
 		}
 		allowed, _ := s.store.GetUserLibraryIDs(r.Context(), user)
 		if containsInt64(allowed, item.LibraryID) {
-			return src, true
+			return src, user, true
 		}
 	}
 
-	return nil, false
+	return nil, nil, false
+}
+
+func (s *Server) buildStreamSessionInfo(r *http.Request, user *model.User, src *model.MediaSource) StreamSessionInfo {
+	var uid int64
+	var username string
+	if user != nil {
+		uid = user.ID
+		username = user.Username
+	}
+	info := StreamSessionInfo{
+		UserID:     uid,
+		Username:   username,
+		ClientIP:   extractClientIP(r),
+		UserAgent:  r.UserAgent(),
+		SourceID:   src.ID,
+		RelPath:    src.RelPath,
+		VideoCodec: src.VideoCodec,
+		FileSize:   src.FileSize,
+	}
+	if src.Width > 0 && src.Height > 0 {
+		info.Resolution = fmt.Sprintf("%dx%d", src.Width, src.Height)
+	}
+	if src.DurationSec > 0 {
+		info.DurationSec = src.DurationSec
+	}
+	if src.MediaItemID > 0 {
+		info.MediaItemID = src.MediaItemID
+		if item, err := s.store.GetMediaItem(r.Context(), src.MediaItemID); err == nil && item != nil {
+			info.Title = item.Title
+			info.OriginalTitle = item.OriginalTitle
+			info.ItemType = string(item.ItemType)
+			info.SeasonNumber = item.SeasonNumber
+			info.EpisodeNumber = item.EpisodeNumber
+			if info.DurationSec == 0 && item.RuntimeSec > 0 {
+				info.DurationSec = item.RuntimeSec
+			}
+		}
+	}
+	return info
 }
 
 func (s *Server) handleStreamSource(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +99,7 @@ func (s *Server) handleStreamSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid source id")
 		return
 	}
-	src, ok := s.authorizeSourceStream(r, sourceID)
+	src, user, ok := s.authorizeSourceStream(r, sourceID)
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "invalid playback token or unauthorized")
 		return
@@ -91,7 +134,9 @@ func (s *Server) handleStreamSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.serveDriverFile(w, r, src.MountID, src.RelPath, src.MtimeUnix)
+	sessKey := s.traffic.BeginStream(s.buildStreamSessionInfo(r, user, src))
+	defer s.traffic.EndStream(sessKey)
+	s.serveDriverFile(w, r, src.MountID, src.RelPath, src.MtimeUnix, sessKey)
 }
 
 func (s *Server) handleStreamBDMVFile(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +145,7 @@ func (s *Server) handleStreamBDMVFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid source id")
 		return
 	}
-	src, ok := s.authorizeSourceStream(r, sourceID)
+	src, user, ok := s.authorizeSourceStream(r, sourceID)
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
@@ -127,7 +172,9 @@ func (s *Server) handleStreamBDMVFile(w http.ResponseWriter, r *http.Request) {
 	if src.RelPath == "" {
 		fullRel = subRel
 	}
-	s.serveDriverFile(w, r, src.MountID, fullRel, src.MtimeUnix)
+	sessKey := s.traffic.BeginStream(s.buildStreamSessionInfo(r, user, src))
+	defer s.traffic.EndStream(sessKey)
+	s.serveDriverFile(w, r, src.MountID, fullRel, src.MtimeUnix, sessKey)
 }
 
 func (s *Server) handleDownloadSubtitle(w http.ResponseWriter, r *http.Request) {
@@ -141,15 +188,15 @@ func (s *Server) handleDownloadSubtitle(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, "external subtitle not found")
 		return
 	}
-	src, ok := s.authorizeSourceStream(r, st.SourceID)
+	src, _, ok := s.authorizeSourceStream(r, st.SourceID)
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	s.serveDriverFile(w, r, src.MountID, st.RelPath, src.MtimeUnix)
+	s.serveDriverFile(w, r, src.MountID, st.RelPath, src.MtimeUnix, "")
 }
 
-func (s *Server) serveDriverFile(w http.ResponseWriter, r *http.Request, mountID int64, relPath string, mtimeUnix int64) {
+func (s *Server) serveDriverFile(w http.ResponseWriter, r *http.Request, mountID int64, relPath string, mtimeUnix int64, sessionKey string) {
 	mount, err := s.store.GetMount(r.Context(), mountID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "storage mount not found")
@@ -182,7 +229,16 @@ func (s *Server) serveDriverFile(w http.ResponseWriter, r *http.Request, mountID
 		}
 	}
 	w.Header().Set("Content-Type", contentTypeForExt(path.Ext(relPath)))
-	http.ServeContent(w, r, path.Base(relPath), modTime, rs)
+	targetWriter := w
+	if sessionKey != "" && s.traffic != nil {
+		targetWriter = &countingResponseWriter{
+			ResponseWriter: w,
+			onWrite: func(n uint64) {
+				s.traffic.RecordStreamBytes(sessionKey, n)
+			},
+		}
+	}
+	http.ServeContent(targetWriter, r, path.Base(relPath), modTime, rs)
 }
 
 func (s *Server) handleServeImage(w http.ResponseWriter, r *http.Request) {

@@ -33,6 +33,7 @@ type Server struct {
 	metatube     *scraper.MetaTubeClient
 	imgCache     *imagecache.Cache
 	sysCollector *sysinfo.Collector
+	traffic      *TrafficTracker
 	dataDir      string
 	jwtSecret    string
 	router       chi.Router
@@ -46,6 +47,7 @@ func New(store *repository.Store, tasks *task.Manager, tmdb *scraper.TMDBClient,
 		tmdb:         tmdb,
 		imgCache:     imgCache,
 		sysCollector: sysinfo.NewCollector(),
+		traffic:      NewTrafficTracker(),
 		dataDir:      dataDir,
 		jwtSecret:    jwtSecret,
 	}
@@ -68,6 +70,7 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(corsMiddleware)
+	r.Use(s.traffic.Middleware)
 
 	r.Get("/api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -160,6 +163,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/api/v1/admin/tasks", s.handleAdminListTasks)
 			r.Get("/api/v1/admin/tasks/events", s.handleAdminTaskEvents)
 			r.Get("/api/v1/admin/system/stats", s.handleAdminSystemStats)
+			r.Get("/api/v1/admin/traffic", s.handleAdminTraffic)
 
 			r.Get("/api/v1/admin/audit-logs", s.handleAdminListAuditLogs)
 			r.Delete("/api/v1/admin/audit-logs", s.handleAdminPurgeAuditLogs)

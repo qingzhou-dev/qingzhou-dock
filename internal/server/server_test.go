@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
@@ -303,6 +304,81 @@ func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
 	ep1UD, _ := ep1Map["user_data"].(map[string]any)
 	if ep1UD == nil || ep1UD["is_watched"] != true {
 		t.Fatalf("expected ep1 user_data.is_watched=true in season detail children, got %+v", ep1Map)
+	}
+
+	// 13. Real-time traffic stats and active playback sessions reflect Range streaming + progress updates
+	trafficRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/traffic", adminToken, nil, http.StatusOK)
+	trafficMap, _ := trafficRes["traffic"].(map[string]any)
+	if trafficMap == nil {
+		t.Fatalf("expected traffic stats payload, got %+v", trafficRes)
+	}
+	if int64(trafficMap["http_in_bytes"].(float64)) <= 0 || int64(trafficMap["http_out_bytes"].(float64)) <= 0 {
+		t.Fatalf("expected positive http ingress/egress bytes, got %+v", trafficMap)
+	}
+	if int64(trafficMap["stream_out_bytes"].(float64)) < 16 {
+		t.Fatalf("expected >=16 stream_out_bytes after Range+M2TS playback, got %+v", trafficMap)
+	}
+	activeRaw, _ := trafficRes["active_streams"].([]any)
+	foundActiveStream := false
+	for _, item := range activeRaw {
+		st, _ := item.(map[string]any)
+		if st == nil {
+			continue
+		}
+		if int64(st["media_item_id"].(float64)) == mv.ID &&
+			st["username"] == "admin" &&
+			int(st["position_sec"].(float64)) == 300 &&
+			int64(st["bytes_sent"].(float64)) >= 16 {
+			foundActiveStream = true
+			break
+		}
+	}
+	if !foundActiveStream {
+		t.Fatalf("expected active stream for mv.ID=%d with bytes_sent>=16 and position_sec=300, got %+v", mv.ID, activeRaw)
+	}
+}
+
+func TestTrafficTrackerLifecycle(t *testing.T) {
+	tr := NewTrafficTracker()
+	key := tr.BeginStream(StreamSessionInfo{
+		UserID:      1,
+		Username:    "alice",
+		ClientIP:    "10.0.0.5",
+		MediaItemID: 42,
+		Title:       "Inception",
+		SourceID:    9,
+		RelPath:     "movies/inception.mkv",
+		DurationSec: 7200,
+	})
+	tr.RecordStreamBytes(key, 4096)
+	tr.UpdateProgress(StreamSessionInfo{
+		UserID:      1,
+		Username:    "alice",
+		ClientIP:    "10.0.0.5",
+		MediaItemID: 42,
+	}, 125, 7200)
+
+	snap, streams := tr.Snapshot()
+	if snap.StreamOutBytes != 4096 || snap.ActiveStreamCount != 1 || snap.ActiveConnections != 1 {
+		t.Fatalf("unexpected traffic snapshot while streaming: %+v", snap)
+	}
+	if len(streams) != 1 || streams[0].BytesSent != 4096 || streams[0].PositionSec != 125 || streams[0].Status != "streaming" {
+		t.Fatalf("unexpected active stream state: %+v", streams)
+	}
+
+	tr.EndStream(key)
+	snap, streams = tr.Snapshot()
+	if snap.ActiveConnections != 0 || len(streams) != 1 {
+		t.Fatalf("expected 0 active connections and 1 lingering session after EndStream: snap=%+v streams=%+v", snap, streams)
+	}
+
+	// Simulate expired TTL pruning
+	tr.mu.Lock()
+	tr.sessions[key].lastActiveAt = time.Now().Add(-activeStreamTTL - time.Second)
+	tr.mu.Unlock()
+	snap, streams = tr.Snapshot()
+	if snap.ActiveStreamCount != 0 || len(streams) != 0 {
+		t.Fatalf("expected expired session to be pruned, got snap=%+v streams=%+v", snap, streams)
 	}
 }
 
