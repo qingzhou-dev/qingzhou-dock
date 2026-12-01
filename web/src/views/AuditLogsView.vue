@@ -48,6 +48,7 @@ const actionLabelMap: Record<string, string> = {
   'library.update': '更新媒体库',
   'library.delete': '删除媒体库',
   'library.scan': '触发媒体扫描',
+  'library.rescrape': '强制重新刮削',
   'media.reidentify': '手动匹配 TMDB',
   'media.update': '编辑媒体信息',
   'media.mark_local': '标记本地片源',

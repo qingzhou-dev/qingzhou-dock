@@ -225,6 +225,122 @@ func TestAdultCodeScanAndIncludeAdultPropagation(t *testing.T) {
 	}
 }
 
+type stubProber struct{}
+
+func (s *stubProber) Available() bool { return true }
+func (s *stubProber) Probe(_ context.Context, _ string) (*probe.Result, error) {
+	return &probe.Result{
+		Container:   "mp4",
+		DurationSec: 120,
+		Width:       1920,
+		Height:      1080,
+		VideoCodec:  "h264",
+		Streams: []model.MediaStream{
+			{StreamIndex: 0, StreamType: model.StreamVideo, Codec: "h264"},
+		},
+	}, nil
+}
+
+func TestRescrapeLibraryAfterTMDBConfigFix(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search/movie":
+			if r.URL.Query().Get("include_adult") == "true" && r.URL.Query().Get("query") == "ABP-123" {
+				_, _ = w.Write([]byte(`{"results":[{"id":9123,"title":"ABP-123 作品标题","original_title":"ABP-123","release_date":"2024-02-01"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		case "/movie/9123":
+			_, _ = w.Write([]byte(`{"id":9123,"title":"ABP-123 作品标题","original_title":"ABP-123","overview":"完整简介","release_date":"2024-02-01","poster_path":"/abp123.jpg"}`))
+		case "/t/p/original/abp123.jpg":
+			_, _ = w.Write([]byte("TMDB_POSTER_BYTES"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	mediaRoot := filepath.Join(tmp, "jav")
+	_ = os.MkdirAll(mediaRoot, 0o755)
+	_ = os.WriteFile(filepath.Join(mediaRoot, "ABP-123.mp4"), []byte("video-bytes"), 0o644)
+
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := repository.NewStore(db)
+	ctx := context.Background()
+
+	// Step 1: initial scan with include_adult disabled -> file gets probed & saved as MatchLocal with extracted frame poster.
+	_ = store.SetSettings(ctx, map[string]string{
+		"tmdb_api_key":        "test-key",
+		"tmdb_api_base_url":   srv.URL,
+		"tmdb_image_base_url": srv.URL + "/t/p",
+		"tmdb_include_adult":  "false",
+	})
+	mount, _ := store.CreateMount(ctx, &model.StorageMount{Name: "jav", DriverType: model.DriverLocal, BasePath: mediaRoot})
+	lib, _ := store.CreateLibrary(ctx, &model.Library{Name: "JAV", MediaType: model.MediaTypeMovie, MountID: mount.ID, RootPaths: []string{""}})
+
+	tmdbClient, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := NewManager(store, tmdbClient, imgCache, &stubProber{}, &stubFrameExtractor{})
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	tk1, err := mgr.EnqueueLibraryScan(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk1.ID)
+
+	items1, _, _ := store.ListMediaItems(ctx, repository.ItemFilter{LibraryID: lib.ID})
+	if len(items1) != 1 || items1[0].MatchStatus != model.MatchLocal || items1[0].PosterPath == "" {
+		t.Fatalf("expected 1 MatchLocal item with frame poster, got %+v", items1)
+	}
+	origID := items1[0].ID
+	origPoster := items1[0].PosterPath
+
+	// Step 2: fix config (enable include_adult) -> normal incremental scan still skips local item,
+	// whereas EnqueueLibraryRescan(ctx, lib.ID, true) re-scrapes in place and preserves probed streams.
+	_ = store.SetSettings(ctx, map[string]string{"tmdb_include_adult": "true"})
+	if err := mgr.ReloadTMDBConfig(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	tk2, err := mgr.EnqueueLibraryScan(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk2.ID)
+	afterNormal, _ := store.GetMediaItem(ctx, origID)
+	if afterNormal.MatchStatus != model.MatchLocal {
+		t.Fatalf("expected normal incremental scan to skip MatchLocal, got %+v", afterNormal)
+	}
+
+	tk3, err := mgr.EnqueueLibraryRescan(ctx, lib.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk3.ID)
+
+	afterRescrape, err := store.GetMediaItem(ctx, origID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterRescrape.MatchStatus != model.MatchMatched || afterRescrape.TMDBID == nil || *afterRescrape.TMDBID != 9123 {
+		t.Fatalf("expected rescrape to match TMDB #9123 in place, got %+v", afterRescrape)
+	}
+	if afterRescrape.PosterPath == origPoster || afterRescrape.PosterPath == "" {
+		t.Fatalf("expected TMDB poster to replace frame poster (%s), got %q", origPoster, afterRescrape.PosterPath)
+	}
+	detail, err := store.GetItemDetail(ctx, 0, origID)
+	if err != nil || len(detail.Sources) != 1 || len(detail.Sources[0].Streams) == 0 {
+		t.Fatalf("expected probed streams preserved after rescrape, got %+v (%v)", detail, err)
+	}
+}
+
 func waitForTask(t *testing.T, store *repository.Store, taskID int64) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

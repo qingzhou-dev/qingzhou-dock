@@ -171,12 +171,17 @@ func (s *Server) handleAdminScanLibrary(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, "library not found")
 		return
 	}
-	tk, err := s.tasks.EnqueueLibraryScan(r.Context(), id)
+	force := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("force")), "true") || strings.TrimSpace(r.URL.Query().Get("force")) == "1"
+	tk, err := s.tasks.EnqueueLibraryRescan(r.Context(), id, force)
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
-	s.recordAudit(r, nil, "library", "library.scan", "library", id, "success", fmt.Sprintf("name=%s, task_id=%d", lib.Name, tk.ID))
+	action := "library.scan"
+	if force {
+		action = "library.rescrape"
+	}
+	s.recordAudit(r, nil, "library", action, "library", id, "success", fmt.Sprintf("name=%s, task_id=%d, force=%v", lib.Name, tk.ID, force))
 	writeJSON(w, http.StatusAccepted, tk)
 }
 

@@ -279,9 +279,12 @@ onUnmounted(() => {
       </template>
 
       <el-table :data="tasks" empty-text="暂无扫库任务记录，前往「挂载与媒体库」触发首次扫描">
-        <el-table-column label="任务" min-width="150">
+        <el-table-column label="任务" min-width="190">
           <template #default="{ row }">
             <span style="font-weight: 600;">#{{ row.id }}</span>
+            <el-tag size="small" :type="row.task_type === 'rescrape_library' ? 'warning' : 'info'" style="margin-left: 6px;">
+              {{ row.task_type === 'rescrape_library' ? '重新刮削' : '增量扫库' }}
+            </el-tag>
             <span class="muted" style="margin-left: 6px;">媒体库 {{ row.library_id }}</span>
           </template>
         </el-table-column>

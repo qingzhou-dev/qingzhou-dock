@@ -19,7 +19,7 @@ import (
 	"github.com/qingzhou-dev/qingzhou-dock/internal/storage"
 )
 
-func (m *Manager) executeLibraryScan(ctx context.Context, taskID, libraryID int64) error {
+func (m *Manager) executeLibraryScan(ctx context.Context, taskID, libraryID int64, forceRescrape bool) error {
 	lib, err := m.store.GetLibrary(ctx, libraryID)
 	if err != nil {
 		return err
@@ -67,7 +67,7 @@ func (m *Manager) executeLibraryScan(ctx context.Context, taskID, libraryID int6
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		isMatched, err := m.processDiscoveredSource(ctx, lib, drv, src, seriesCache, seasonCache)
+		isMatched, err := m.processDiscoveredSource(ctx, lib, drv, src, seriesCache, seasonCache, forceRescrape)
 		if err == nil {
 			if isMatched {
 				matched++
@@ -93,17 +93,21 @@ func (m *Manager) processDiscoveredSource(
 	src scanner.DiscoveredSource,
 	seriesCache map[string]*model.MediaItem,
 	seasonCache map[string]*scraper.SeasonDetails,
+	forceRescrape bool,
 ) (bool, error) {
 	existing, err := m.store.FindSourceByMountPath(ctx, lib.MountID, src.RelPath)
+	var existingItem *model.MediaItem
 	if err == nil && existing != nil {
-		if existing.FileSize == src.FileSize && existing.MtimeUnix == src.MtimeUnix && existing.Fingerprint == src.Fingerprint && existing.ProbedAt != nil {
-			item, iErr := m.store.GetMediaItem(ctx, existing.MediaItemID)
-			if iErr == nil && item.MatchStatus != model.MatchUnmatched {
+		if item, iErr := m.store.GetMediaItem(ctx, existing.MediaItemID); iErr == nil {
+			existingItem = item
+		}
+		if !forceRescrape && existing.FileSize == src.FileSize && existing.MtimeUnix == src.MtimeUnix && existing.Fingerprint == src.Fingerprint && existing.ProbedAt != nil {
+			if existingItem != nil && existingItem.MatchStatus != model.MatchUnmatched {
 				if existing.IsMissing {
 					existing.IsMissing = false
 					_, _ = m.store.UpsertMediaSource(ctx, existing)
 				}
-				return item.MatchStatus != model.MatchUnmatched, nil
+				return existingItem.MatchStatus != model.MatchUnmatched, nil
 			}
 		}
 	}
@@ -118,7 +122,11 @@ func (m *Manager) processDiscoveredSource(
 			if _, uErr := m.store.UpsertMediaSource(ctx, relocated); uErr == nil {
 				_ = m.syncExternalSubtitlesOnly(ctx, relocated.ID, src.ExternalSubtitles)
 				item, _ := m.store.GetMediaItem(ctx, relocated.MediaItemID)
-				return item != nil && item.MatchStatus != model.MatchUnmatched, nil
+				if !forceRescrape {
+					return item != nil && item.MatchStatus != model.MatchUnmatched, nil
+				}
+				existing = relocated
+				existingItem = item
 			}
 		}
 	}
@@ -127,9 +135,9 @@ func (m *Manager) processDiscoveredSource(
 	var item *model.MediaItem
 
 	if lib.MediaType == model.MediaTypeMovie {
-		item, err = m.resolveMovieItem(ctx, lib, src, parsed)
+		item, err = m.resolveMovieItem(ctx, lib, src, parsed, existingItem, forceRescrape)
 	} else {
-		item, err = m.resolveEpisodeItem(ctx, lib, src, parsed, seriesCache, seasonCache)
+		item, err = m.resolveEpisodeItem(ctx, lib, src, parsed, existingItem, seriesCache, seasonCache, forceRescrape)
 	}
 	if err != nil {
 		return false, err
@@ -151,8 +159,10 @@ func (m *Manager) processDiscoveredSource(
 	srcRecord.BDMVFiles = src.BDMVFiles
 	srcRecord.IsMissing = false
 
+	alreadyProbed := existing != nil && existing.ProbedAt != nil && existing.FileSize == src.FileSize && existing.MtimeUnix == src.MtimeUnix
 	var streams []model.MediaStream
-	if src.SourceType == model.SourceFile && m.prober != nil && m.prober.Available() {
+	probedNow := false
+	if !alreadyProbed && src.SourceType == model.SourceFile && m.prober != nil && m.prober.Available() {
 		if localPath, ok := drv.LocalPath(src.RelPath); ok {
 			if pRes, pErr := m.prober.Probe(ctx, localPath); pErr == nil {
 				now := time.Now().UTC()
@@ -165,28 +175,32 @@ func (m *Manager) processDiscoveredSource(
 				srcRecord.HDRType = pRes.HDRType
 				srcRecord.ProbedAt = &now
 				streams = append(streams, pRes.Streams...)
+				probedNow = true
 			}
 		}
-	}
-
-	for _, extSub := range src.ExternalSubtitles {
-		streams = append(streams, model.MediaStream{
-			StreamIndex: len(streams),
-			StreamType:  model.StreamSubtitle,
-			Codec:       extSub.Codec,
-			Language:    extSub.Language,
-			Title:       extSub.Title,
-			IsExternal:  true,
-			RelPath:     extSub.RelPath,
-		})
 	}
 
 	savedSrc, err := m.store.UpsertMediaSource(ctx, &srcRecord)
 	if err != nil {
 		return false, err
 	}
-	if err := m.store.ReplaceSourceStreams(ctx, savedSrc.ID, streams); err != nil {
-		return false, err
+	if probedNow || !alreadyProbed {
+		for _, extSub := range src.ExternalSubtitles {
+			streams = append(streams, model.MediaStream{
+				StreamIndex: len(streams),
+				StreamType:  model.StreamSubtitle,
+				Codec:       extSub.Codec,
+				Language:    extSub.Language,
+				Title:       extSub.Title,
+				IsExternal:  true,
+				RelPath:     extSub.RelPath,
+			})
+		}
+		if err := m.store.ReplaceSourceStreams(ctx, savedSrc.ID, streams); err != nil {
+			return false, err
+		}
+	} else {
+		_ = m.syncExternalSubtitlesOnly(ctx, savedSrc.ID, src.ExternalSubtitles)
 	}
 
 	// If no TMDB poster was scraped (e.g. personal video / unmatched), capture a representative video frame.
@@ -197,7 +211,50 @@ func (m *Manager) processDiscoveredSource(
 	return item.MatchStatus != model.MatchUnmatched, nil
 }
 
-func (m *Manager) resolveMovieItem(ctx context.Context, lib *model.Library, src scanner.DiscoveredSource, parsed parser.ParsedMedia) (*model.MediaItem, error) {
+func (m *Manager) resolveMovieItem(
+	ctx context.Context,
+	lib *model.Library,
+	src scanner.DiscoveredSource,
+	parsed parser.ParsedMedia,
+	existingItem *model.MediaItem,
+	forceRescrape bool,
+) (*model.MediaItem, error) {
+	if existingItem != nil {
+		if !forceRescrape || src.SourceRole != model.RoleMain {
+			return existingItem, nil
+		}
+		if existingItem.MatchStatus == model.MatchManual {
+			if existingItem.TMDBID != nil {
+				if details, err := m.tmdb.GetMovie(ctx, *existingItem.TMDBID); err == nil {
+					return m.createOrUpdateMovieFromTMDB(ctx, lib.ID, existingItem.ID, details, model.MatchManual)
+				}
+			}
+			return existingItem, nil
+		}
+		if existingItem.MatchStatus == model.MatchMatched && existingItem.TMDBID != nil {
+			if details, err := m.tmdb.GetMovie(ctx, *existingItem.TMDBID); err == nil {
+				return m.createOrUpdateMovieFromTMDB(ctx, lib.ID, existingItem.ID, details, model.MatchMatched)
+			}
+			return existingItem, nil
+		}
+		// MatchLocal or MatchUnmatched (or missing TMDB ID): re-query TMDB and update in place.
+		matchedTMDBID, hadCandidates := m.lookupMovieTMDBID(ctx, parsed, src.RelPath)
+		if matchedTMDBID != nil {
+			if other, err := m.store.FindMediaItemByTMDB(ctx, lib.ID, model.ItemMovie, *matchedTMDBID); err == nil && other.ID != existingItem.ID {
+				return other, nil
+			}
+			if details, err := m.tmdb.GetMovie(ctx, *matchedTMDBID); err == nil {
+				return m.createOrUpdateMovieFromTMDB(ctx, lib.ID, existingItem.ID, details, model.MatchMatched)
+			}
+		} else if hadCandidates && existingItem.MatchStatus != model.MatchUnmatched {
+			_ = m.store.SetMediaItemMatchStatus(ctx, existingItem.ID, model.MatchUnmatched)
+			if refreshed, gErr := m.store.GetMediaItem(ctx, existingItem.ID); gErr == nil {
+				return refreshed, nil
+			}
+		}
+		return existingItem, nil
+	}
+
 	// Attach extra/sample/trailer or same-dir versions to existing main movie item in the same folder.
 	if src.DirRel != "" {
 		if mainItemID, err := m.store.FindSameDirMainItemID(ctx, lib.ID, lib.MountID, src.DirRel); err == nil {
@@ -205,22 +262,10 @@ func (m *Manager) resolveMovieItem(ctx context.Context, lib *model.Library, src 
 		}
 	}
 
-	var matchedTMDBID *int64
+	matchedTMDBID, hadCandidates := m.lookupMovieTMDBID(ctx, parsed, src.RelPath)
 	initialStatus := model.MatchLocal
-
-	if parsed.TMDBID != nil {
-		matchedTMDBID = parsed.TMDBID
-	} else if parsed.Title != "" {
-		results, err := m.searchMovieForParsed(ctx, parsed, src.RelPath)
-		if err == nil && len(results) > 0 {
-			best := pickBestSearchResult(results, parsed.Title, parsed.Year, parsed.Code != "")
-			if best != nil {
-				matchedTMDBID = &best.TMDBID
-			} else {
-				// Candidates exist on TMDB but confidence is too low -> queue for manual confirmation.
-				initialStatus = model.MatchUnmatched
-			}
-		}
+	if hadCandidates && matchedTMDBID == nil {
+		initialStatus = model.MatchUnmatched
 	}
 
 	if matchedTMDBID != nil {
@@ -246,13 +291,33 @@ func (m *Manager) resolveMovieItem(ctx context.Context, lib *model.Library, src 
 	})
 }
 
+func (m *Manager) lookupMovieTMDBID(ctx context.Context, parsed parser.ParsedMedia, relPath string) (*int64, bool) {
+	if parsed.TMDBID != nil {
+		return parsed.TMDBID, false
+	}
+	if parsed.Title == "" {
+		return nil, false
+	}
+	results, err := m.searchMovieForParsed(ctx, parsed, relPath)
+	if err != nil || len(results) == 0 {
+		return nil, false
+	}
+	best := pickBestSearchResult(results, parsed.Title, parsed.Year, parsed.Code != "")
+	if best == nil {
+		return nil, true
+	}
+	return &best.TMDBID, true
+}
+
 func (m *Manager) resolveEpisodeItem(
 	ctx context.Context,
 	lib *model.Library,
 	src scanner.DiscoveredSource,
 	parsed parser.ParsedMedia,
+	existingItem *model.MediaItem,
 	seriesCache map[string]*model.MediaItem,
 	seasonCache map[string]*scraper.SeasonDetails,
+	forceRescrape bool,
 ) (*model.MediaItem, error) {
 	cacheKey := fmt.Sprintf("%d:%s:%d", lib.ID, strings.ToLower(parsed.Title), parsed.Year)
 	if parsed.TMDBID != nil {
@@ -262,7 +327,7 @@ func (m *Manager) resolveEpisodeItem(
 	series, ok := seriesCache[cacheKey]
 	if !ok {
 		var err error
-		series, err = m.findOrCreateSeries(ctx, lib, src, parsed)
+		series, err = m.findOrCreateSeries(ctx, lib, src, parsed, existingItem, forceRescrape)
 		if err != nil {
 			return nil, err
 		}
@@ -321,6 +386,25 @@ func (m *Manager) resolveEpisodeItem(
 			PosterPath:   sPoster,
 			MatchStatus:  series.MatchStatus,
 		})
+	} else if err == nil && forceRescrape && seasonDetails != nil {
+		sPoster := m.cacheTMDBImage(ctx, "posters", fmt.Sprintf("season_%d_%d", *series.TMDBID, seasonNum), seasonDetails.PosterPath)
+		status := series.MatchStatus
+		if seasonItem.MatchStatus == model.MatchManual {
+			status = model.MatchManual
+		}
+		var sTMDB *int64
+		if seasonDetails.TMDBID > 0 {
+			v := seasonDetails.TMDBID
+			sTMDB = &v
+		}
+		_ = m.store.UpdateMediaItemMetadata(ctx, seasonItem.ID, &model.MediaItem{
+			Title:       seasonDetails.Title,
+			Overview:    seasonDetails.Overview,
+			ReleaseDate: seasonDetails.AirDate,
+			TMDBID:      sTMDB,
+			PosterPath:  sPoster,
+			MatchStatus: status,
+		})
 	}
 	if err != nil {
 		return nil, err
@@ -328,6 +412,36 @@ func (m *Manager) resolveEpisodeItem(
 
 	epItem, err := m.store.FindChildItemByNumber(ctx, seasonItem.ID, model.ItemEpisode, seasonNum, epNum)
 	if err == nil {
+		if forceRescrape && seasonDetails != nil && epNum > 0 {
+			for _, ep := range seasonDetails.Episodes {
+				if ep.EpisodeNumber == epNum {
+					still := m.cacheTMDBImage(ctx, "stills", fmt.Sprintf("ep_%d_%d_%d", *series.TMDBID, seasonNum, epNum), ep.StillPath)
+					status := series.MatchStatus
+					if epItem.MatchStatus == model.MatchManual {
+						status = model.MatchManual
+					}
+					var epTMDB *int64
+					if ep.TMDBID > 0 {
+						v := ep.TMDBID
+						epTMDB = &v
+					}
+					_ = m.store.UpdateMediaItemMetadata(ctx, epItem.ID, &model.MediaItem{
+						Title:       ep.Title,
+						Overview:    ep.Overview,
+						ReleaseDate: ep.AirDate,
+						RuntimeSec:  ep.RuntimeSec,
+						Rating:      ep.Rating,
+						TMDBID:      epTMDB,
+						PosterPath:  still,
+						MatchStatus: status,
+					})
+					if refreshed, gErr := m.store.GetMediaItem(ctx, epItem.ID); gErr == nil {
+						return refreshed, nil
+					}
+					break
+				}
+			}
+		}
 		return epItem, nil
 	}
 
@@ -377,24 +491,56 @@ func (m *Manager) resolveEpisodeItem(
 	})
 }
 
-func (m *Manager) findOrCreateSeries(ctx context.Context, lib *model.Library, src scanner.DiscoveredSource, parsed parser.ParsedMedia) (*model.MediaItem, error) {
-	var matchedTMDBID *int64
-	initialStatus := model.MatchLocal
-
-	if parsed.TMDBID != nil {
-		matchedTMDBID = parsed.TMDBID
-	} else if parsed.Title != "" {
-		results, err := m.tmdb.SearchTV(ctx, parsed.Title, parsed.Year)
-		if err != nil {
-			log.Printf("tmdb search tv failed (query=%q year=%d path=%s): %v", parsed.Title, parsed.Year, src.RelPath, err)
-		} else if len(results) > 0 {
-			best := pickBestSearchResult(results, parsed.Title, parsed.Year, false)
-			if best != nil {
-				matchedTMDBID = &best.TMDBID
-			} else {
-				initialStatus = model.MatchUnmatched
+func (m *Manager) findOrCreateSeries(
+	ctx context.Context,
+	lib *model.Library,
+	src scanner.DiscoveredSource,
+	parsed parser.ParsedMedia,
+	existingEpisode *model.MediaItem,
+	forceRescrape bool,
+) (*model.MediaItem, error) {
+	var existingSeries *model.MediaItem
+	if existingEpisode != nil && existingEpisode.ParentID != nil {
+		if season, sErr := m.store.GetMediaItem(ctx, *existingEpisode.ParentID); sErr == nil && season.ParentID != nil {
+			if sr, srErr := m.store.GetMediaItem(ctx, *season.ParentID); srErr == nil {
+				existingSeries = sr
 			}
 		}
+	}
+
+	if existingSeries != nil && forceRescrape {
+		if existingSeries.MatchStatus == model.MatchManual {
+			if existingSeries.TMDBID != nil {
+				if details, err := m.tmdb.GetSeries(ctx, *existingSeries.TMDBID); err == nil {
+					return m.createOrUpdateSeriesFromTMDB(ctx, lib.ID, existingSeries.ID, details, model.MatchManual)
+				}
+			}
+			return existingSeries, nil
+		}
+		if existingSeries.MatchStatus == model.MatchMatched && existingSeries.TMDBID != nil {
+			if details, err := m.tmdb.GetSeries(ctx, *existingSeries.TMDBID); err == nil {
+				return m.createOrUpdateSeriesFromTMDB(ctx, lib.ID, existingSeries.ID, details, model.MatchMatched)
+			}
+			return existingSeries, nil
+		}
+		matchedTMDBID, hadCandidates := m.lookupSeriesTMDBID(ctx, parsed, src.RelPath)
+		if matchedTMDBID != nil {
+			if details, err := m.tmdb.GetSeries(ctx, *matchedTMDBID); err == nil {
+				return m.createOrUpdateSeriesFromTMDB(ctx, lib.ID, existingSeries.ID, details, model.MatchMatched)
+			}
+		} else if hadCandidates && existingSeries.MatchStatus != model.MatchUnmatched {
+			_ = m.store.SetMediaItemMatchStatus(ctx, existingSeries.ID, model.MatchUnmatched)
+			if refreshed, gErr := m.store.GetMediaItem(ctx, existingSeries.ID); gErr == nil {
+				return refreshed, nil
+			}
+		}
+		return existingSeries, nil
+	}
+
+	matchedTMDBID, hadCandidates := m.lookupSeriesTMDBID(ctx, parsed, src.RelPath)
+	initialStatus := model.MatchLocal
+	if hadCandidates && matchedTMDBID == nil {
+		initialStatus = model.MatchUnmatched
 	}
 
 	if matchedTMDBID != nil {
@@ -421,6 +567,28 @@ func (m *Manager) findOrCreateSeries(ctx context.Context, lib *model.Library, sr
 		Year:        parsed.Year,
 		MatchStatus: initialStatus,
 	})
+}
+
+func (m *Manager) lookupSeriesTMDBID(ctx context.Context, parsed parser.ParsedMedia, relPath string) (*int64, bool) {
+	if parsed.TMDBID != nil {
+		return parsed.TMDBID, false
+	}
+	if parsed.Title == "" {
+		return nil, false
+	}
+	results, err := m.tmdb.SearchTV(ctx, parsed.Title, parsed.Year)
+	if err != nil {
+		log.Printf("tmdb search tv failed (query=%q year=%d path=%s): %v", parsed.Title, parsed.Year, relPath, err)
+		return nil, false
+	}
+	if len(results) == 0 {
+		return nil, false
+	}
+	best := pickBestSearchResult(results, parsed.Title, parsed.Year, false)
+	if best == nil {
+		return nil, true
+	}
+	return &best.TMDBID, true
 }
 
 // ReidentifyItem binds an existing media item (movie or series) to a specific TMDB ID and refreshes metadata.

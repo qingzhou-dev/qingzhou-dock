@@ -23,6 +23,11 @@ type Event struct {
 	Task *model.ScanTask `json:"task"`
 }
 
+const (
+	TaskTypeScanLibrary     = "scan_library"
+	TaskTypeRescrapeLibrary = "rescrape_library"
+)
+
 // Manager orchestrates async scan/scrape tasks, cron schedules, and filesystem watchers.
 type Manager struct {
 	store          *repository.Store
@@ -148,6 +153,12 @@ func (m *Manager) ReloadCron() {
 
 // EnqueueLibraryScan queues an asynchronous scan+probe+scrape task for libraryID.
 func (m *Manager) EnqueueLibraryScan(ctx context.Context, libraryID int64) (*model.ScanTask, error) {
+	return m.EnqueueLibraryRescan(ctx, libraryID, false)
+}
+
+// EnqueueLibraryRescan queues an asynchronous scan task; when force is true,
+// existing local/unmatched items are re-queried against TMDB and existing items refresh metadata.
+func (m *Manager) EnqueueLibraryRescan(ctx context.Context, libraryID int64, force bool) (*model.ScanTask, error) {
 	m.mu.Lock()
 	if m.activeLibs[libraryID] {
 		m.mu.Unlock()
@@ -156,9 +167,14 @@ func (m *Manager) EnqueueLibraryScan(ctx context.Context, libraryID int64) (*mod
 	m.activeLibs[libraryID] = true
 	m.mu.Unlock()
 
+	taskType := TaskTypeScanLibrary
+	if force {
+		taskType = TaskTypeRescrapeLibrary
+	}
+
 	libIDPtr := libraryID
 	t, err := m.store.CreateScanTask(ctx, &model.ScanTask{
-		TaskType:  "scan_library",
+		TaskType:  taskType,
 		LibraryID: &libIDPtr,
 	})
 	if err != nil {
@@ -259,7 +275,8 @@ func (m *Manager) runTask(taskID int64) {
 	t, _ = m.store.GetScanTask(m.ctx, taskID)
 	m.broadcast("task_started", t)
 
-	err = m.executeLibraryScan(m.ctx, taskID, libID)
+	forceRescrape := t != nil && t.TaskType == TaskTypeRescrapeLibrary
+	err = m.executeLibraryScan(m.ctx, taskID, libID, forceRescrape)
 	if err != nil {
 		_ = m.store.FinishTask(m.ctx, taskID, model.TaskFailed, err.Error())
 		if updated, gErr := m.store.GetScanTask(m.ctx, taskID); gErr == nil {

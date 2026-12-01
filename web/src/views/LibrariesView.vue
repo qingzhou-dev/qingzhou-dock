@@ -194,6 +194,20 @@ async function triggerScan(libId: number) {
   }
 }
 
+async function triggerRescrape(lib: Library) {
+  try {
+    await ElMessageBox.confirm(
+      `将对媒体库「${lib.name}」执行强制重新刮削：自动截帧、未匹配及已匹配条目都会重新请求 TMDB 更新元数据（手动锁定的字段不会覆盖）。确认继续吗？`,
+      '重新刮削确认',
+      { type: 'warning' },
+    )
+    const tk = await api.scanLibrary(lib.id, true)
+    ElMessage.success(`已提交重新刮削任务 #${tk.id}，可在「平台概览」查看进度`)
+  } catch (e: any) {
+    if (e !== 'cancel') ElMessage.error(e.message || '提交失败')
+  }
+}
+
 async function removeLibrary(id: number) {
   try {
     await ElMessageBox.confirm('确定删除该媒体库及其扫描索引记录吗？（不会删除磁盘上的原始视频文件）', '删除确认', { type: 'warning' })
@@ -399,10 +413,11 @@ async function removeLibrary(id: number) {
             <span class="muted">{{ formatScanSchedule(row.scan_cron) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="170" align="right">
+        <el-table-column label="操作" width="240" align="right">
           <template #default="{ row }">
             <div class="table-actions">
               <el-button type="primary" text bg size="small" @click="triggerScan(row.id)">立即扫库</el-button>
+              <el-button type="warning" text bg size="small" @click="triggerRescrape(row)">重新刮削</el-button>
               <el-button type="danger" text bg size="small" @click="removeLibrary(row.id)">删除</el-button>
             </div>
           </template>

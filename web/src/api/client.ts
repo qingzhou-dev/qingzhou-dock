@@ -325,8 +325,8 @@ export const api = {
     request<Library>(`/api/v1/admin/libraries/${id}`, { method: 'PUT', body: JSON.stringify(l) }),
   deleteLibrary: (id: number) =>
     request<{ deleted: boolean }>(`/api/v1/admin/libraries/${id}`, { method: 'DELETE' }),
-  scanLibrary: (id: number) =>
-    request<ScanTask>(`/api/v1/admin/libraries/${id}/scan`, { method: 'POST' }),
+  scanLibrary: (id: number, force = false) =>
+    request<ScanTask>(`/api/v1/admin/libraries/${id}/scan${force ? '?force=true' : ''}`, { method: 'POST' }),
 
   listUnmatched: () => request<{ items: MediaItem[]; total: number }>('/api/v1/admin/unmatched'),
   listItems: (q = '', libraryId = 0) => {
