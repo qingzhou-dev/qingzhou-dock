@@ -161,6 +161,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/api/v1/admin/settings/test-metatube", s.handleAdminTestMetaTube)
 
 			r.Get("/api/v1/admin/tasks", s.handleAdminListTasks)
+			r.Get("/api/v1/admin/tasks/{id}/logs", s.handleAdminListTaskLogs)
 			r.Get("/api/v1/admin/tasks/events", s.handleAdminTaskEvents)
 			r.Get("/api/v1/admin/system/stats", s.handleAdminSystemStats)
 			r.Get("/api/v1/admin/traffic", s.handleAdminTraffic)

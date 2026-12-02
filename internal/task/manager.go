@@ -19,8 +19,9 @@ import (
 
 // Event represents an SSE progress notification for connected admin UIs.
 type Event struct {
-	Type string          `json:"type"`
-	Task *model.ScanTask `json:"task"`
+	Type string             `json:"type"`
+	Task *model.ScanTask    `json:"task,omitempty"`
+	Log  *model.ScanTaskLog `json:"log,omitempty"`
 }
 
 const (
@@ -119,14 +120,29 @@ func (m *Manager) Subscribe() (<-chan Event, func()) {
 }
 
 func (m *Manager) broadcast(evType string, task *model.ScanTask) {
+	m.broadcastEvent(Event{Type: evType, Task: task})
+}
+
+func (m *Manager) broadcastEvent(ev Event) {
 	m.subMu.RLock()
 	defer m.subMu.RUnlock()
 	for ch := range m.subscribers {
 		select {
-		case ch <- Event{Type: evType, Task: task}:
+		case ch <- ev:
 		default:
 		}
 	}
+}
+
+func (m *Manager) emitTaskLog(ctx context.Context, entry *model.ScanTaskLog) {
+	if entry == nil {
+		return
+	}
+	saved, err := m.store.InsertScanTaskLog(ctx, entry)
+	if err != nil {
+		return
+	}
+	m.broadcastEvent(Event{Type: "task_log", Log: saved})
 }
 
 // ReloadTMDBConfig applies TMDB and embedded MetaTube scraper settings from system_settings.
@@ -311,6 +327,12 @@ func (m *Manager) runTask(taskID int64) {
 	forceRescrape := t != nil && t.TaskType == TaskTypeRescrapeLibrary
 	err = m.executeLibraryScan(m.ctx, taskID, libID, forceRescrape)
 	if err != nil {
+		m.emitTaskLog(m.ctx, &model.ScanTaskLog{
+			TaskID: taskID,
+			Level:  "error",
+			Action: "error",
+			Detail: fmt.Sprintf("扫库任务异常中止: %v", err),
+		})
 		_ = m.store.FinishTask(m.ctx, taskID, model.TaskFailed, err.Error())
 		if updated, gErr := m.store.GetScanTask(m.ctx, taskID); gErr == nil {
 			m.broadcast("task_failed", updated)

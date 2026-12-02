@@ -269,6 +269,23 @@ CREATE TABLE IF NOT EXISTS scan_tasks (
 
 CREATE INDEX IF NOT EXISTS idx_scan_tasks_status ON scan_tasks(status, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS scan_task_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_id INTEGER NOT NULL REFERENCES scan_tasks(id) ON DELETE CASCADE,
+	level TEXT NOT NULL DEFAULT 'info' CHECK(level IN ('info', 'warn', 'error')),
+	action TEXT NOT NULL,
+	rel_path TEXT NOT NULL DEFAULT '',
+	media_item_id INTEGER,
+	title TEXT NOT NULL DEFAULT '',
+	match_status TEXT NOT NULL DEFAULT '',
+	detail TEXT NOT NULL DEFAULT '',
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_scan_task_logs_task ON scan_task_logs(task_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_scan_task_logs_action ON scan_task_logs(task_id, action);
+
 CREATE TABLE IF NOT EXISTS audit_logs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Refresh, Cpu, Monitor, Collection, Warning, Folder, VideoPlay, Download, Upload } from '@element-plus/icons-vue'
+import { Refresh, Cpu, Monitor, Collection, Warning, Folder, VideoPlay, Download, Upload, Document } from '@element-plus/icons-vue'
 import {
   api,
   getToken,
   type ActiveStream,
   type MediaOverviewStats,
   type ScanTask,
+  type ScanTaskLog,
   type SystemStats,
   type TrafficStats,
 } from '../api/client'
@@ -38,6 +39,15 @@ const traffic = ref<TrafficStats>({
 const activeStreams = ref<ActiveStream[]>([])
 const sseConnected = ref(false)
 
+const logDrawerVisible = ref(false)
+const selectedTask = ref<ScanTask | null>(null)
+const taskLogs = ref<ScanTaskLog[]>([])
+const taskLogsTotal = ref(0)
+const taskLogsSummary = ref<Record<string, number>>({})
+const taskLogsLoading = ref(false)
+const logFilterAction = ref('')
+const logFilterQuery = ref('')
+
 let es: EventSource | null = null
 let pollTimer: number | null = null
 
@@ -65,6 +75,77 @@ function upsertTask(tk: ScanTask) {
   } else {
     tasks.value.unshift(tk)
   }
+  if (selectedTask.value?.id === tk.id) {
+    selectedTask.value = tk
+  }
+}
+
+async function openTaskLogs(tk: ScanTask) {
+  selectedTask.value = tk
+  logFilterAction.value = ''
+  logFilterQuery.value = ''
+  logDrawerVisible.value = true
+  await loadTaskLogs()
+}
+
+async function loadTaskLogs() {
+  if (!selectedTask.value) return
+  taskLogsLoading.value = true
+  try {
+    const res = await api.listTaskLogs(selectedTask.value.id, {
+      action: logFilterAction.value || undefined,
+      q: logFilterQuery.value.trim() || undefined,
+      limit: 300,
+    })
+    selectedTask.value = res.task
+    taskLogs.value = res.items || []
+    taskLogsTotal.value = res.total || 0
+    taskLogsSummary.value = res.summary || {}
+  } finally {
+    taskLogsLoading.value = false
+  }
+}
+
+function logActionLabel(action: string): string {
+  switch (action) {
+    case 'matched':
+      return '已匹配'
+    case 'unmatched':
+      return '待确认'
+    case 'skipped':
+      return '跳过未变'
+    case 'relocated':
+      return '指纹重定位'
+    case 'error':
+      return '异常'
+    case 'scan_start':
+      return '开始扫描'
+    case 'scan_end':
+      return '扫描完成'
+    default:
+      return action
+  }
+}
+
+function logActionTagType(action: string): 'success' | 'warning' | 'danger' | 'info' | 'primary' {
+  switch (action) {
+    case 'matched':
+      return 'success'
+    case 'relocated':
+      return 'primary'
+    case 'unmatched':
+      return 'warning'
+    case 'error':
+      return 'danger'
+    default:
+      return 'info'
+  }
+}
+
+function formatClock(isoStr?: string): string {
+  if (!isoStr) return '-'
+  const d = new Date(isoStr)
+  return d.toLocaleTimeString('zh-CN', { hour12: false })
 }
 
 function progressPct(t: ScanTask): number {
@@ -170,6 +251,32 @@ onMounted(async () => {
         }
       })
     }
+    es.addEventListener('task_log', (ev: MessageEvent) => {
+      try {
+        const payload = JSON.parse(ev.data)
+        const logEntry = payload.log as ScanTaskLog | undefined
+        if (!logEntry) return
+        if (logDrawerVisible.value && selectedTask.value?.id === logEntry.task_id) {
+          taskLogsSummary.value = {
+            ...taskLogsSummary.value,
+            [logEntry.action]: (taskLogsSummary.value[logEntry.action] || 0) + 1,
+          }
+          const matchesAction = !logFilterAction.value || logFilterAction.value === logEntry.action
+          const q = logFilterQuery.value.trim().toLowerCase()
+          const matchesQuery =
+            !q ||
+            logEntry.rel_path.toLowerCase().includes(q) ||
+            logEntry.title.toLowerCase().includes(q) ||
+            logEntry.detail.toLowerCase().includes(q)
+          if (matchesAction && matchesQuery) {
+            taskLogs.value = [logEntry, ...taskLogs.value].slice(0, 300)
+            taskLogsTotal.value += 1
+          }
+        }
+      } catch {
+        // ignore
+      }
+    })
   }
 })
 
@@ -484,7 +591,7 @@ onUnmounted(() => {
         </div>
       </template>
 
-      <el-table :data="tasks" empty-text="暂无扫库任务记录，前往「挂载与媒体库」触发首次扫描">
+      <el-table :data="tasks" empty-text="暂无扫库任务记录，前往「挂载与媒体库」触发首次扫描" @row-click="openTaskLogs">
         <el-table-column label="任务" min-width="190">
           <template #default="{ row }">
             <span style="font-weight: 600;">#{{ row.id }}</span>
@@ -499,23 +606,166 @@ onUnmounted(() => {
             <el-tag :type="statusTagType(row.status)" size="small" effect="dark">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="扫描进度" min-width="200">
+        <el-table-column label="扫描进度" min-width="240">
           <template #default="{ row }">
             <div style="display: flex; align-items: center; gap: 10px;">
               <el-progress :percentage="progressPct(row)" :show-text="false" style="width: 110px;" />
               <span class="muted">{{ row.processed_files }} / {{ row.total_files }}</span>
+            </div>
+            <div v-if="row.status === 'running' && row.current_file" class="muted mono" style="font-size: 11px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;">
+              {{ row.current_file }}
             </div>
           </template>
         </el-table-column>
         <el-table-column label="匹配 / 待确认" width="140">
           <template #default="{ row }">{{ row.matched_count }} / {{ row.unmatched_count }}</template>
         </el-table-column>
-        <el-table-column label="备注" min-width="180">
+        <el-table-column label="备注" min-width="160">
           <template #default="{ row }">
             <span class="muted">{{ row.error_message || '-' }}</span>
           </template>
         </el-table-column>
+        <el-table-column label="操作" width="120" align="right">
+          <template #default="{ row }">
+            <el-button size="small" type="primary" text bg :icon="Document" @click.stop="openTaskLogs(row)">
+              详细记录
+            </el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </el-card>
+
+    <!-- Scan Task Detailed Logs Drawer -->
+    <el-drawer
+      v-model="logDrawerVisible"
+      :title="`扫库任务 #${selectedTask?.id || ''} 详细记录`"
+      size="min(92vw, 940px)"
+      destroy-on-close
+    >
+      <div v-if="selectedTask" style="display: flex; flex-direction: column; gap: 14px; height: 100%;">
+        <div class="sub-box" style="margin-bottom: 0; padding: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <el-tag :type="statusTagType(selectedTask.status)" effect="dark">{{ selectedTask.status }}</el-tag>
+              <span style="font-weight: 600;">
+                {{ selectedTask.task_type === 'rescrape_library' ? '强制重新刮削' : '增量扫库' }} · 媒体库 {{ selectedTask.library_id }}
+              </span>
+            </div>
+            <span class="muted mono" style="font-size: 12px;">
+              {{ selectedTask.processed_files }} / {{ selectedTask.total_files }} 个文件
+            </span>
+          </div>
+          <el-progress :percentage="progressPct(selectedTask)" :stroke-width="8" />
+          <div v-if="selectedTask.status === 'running' && selectedTask.current_file" class="muted mono" style="font-size: 12px; margin-top: 8px;">
+            正在处理：{{ selectedTask.current_file }}
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <el-button
+              size="small"
+              :type="logFilterAction === '' ? 'primary' : 'default'"
+              @click="logFilterAction = ''; loadTaskLogs()"
+            >
+              全部
+            </el-button>
+            <el-button
+              size="small"
+              :type="logFilterAction === 'matched' ? 'success' : 'default'"
+              @click="logFilterAction = 'matched'; loadTaskLogs()"
+            >
+              已匹配 ({{ taskLogsSummary.matched || 0 }})
+            </el-button>
+            <el-button
+              size="small"
+              :type="logFilterAction === 'skipped' ? 'info' : 'default'"
+              @click="logFilterAction = 'skipped'; loadTaskLogs()"
+            >
+              跳过未变 ({{ taskLogsSummary.skipped || 0 }})
+            </el-button>
+            <el-button
+              size="small"
+              :type="logFilterAction === 'relocated' ? 'primary' : 'default'"
+              @click="logFilterAction = 'relocated'; loadTaskLogs()"
+            >
+              重定位 ({{ taskLogsSummary.relocated || 0 }})
+            </el-button>
+            <el-button
+              size="small"
+              :type="logFilterAction === 'unmatched' ? 'warning' : 'default'"
+              @click="logFilterAction = 'unmatched'; loadTaskLogs()"
+            >
+              待确认 ({{ taskLogsSummary.unmatched || 0 }})
+            </el-button>
+            <el-button
+              size="small"
+              :type="logFilterAction === 'error' ? 'danger' : 'default'"
+              @click="logFilterAction = 'error'; loadTaskLogs()"
+            >
+              异常 ({{ taskLogsSummary.error || 0 }})
+            </el-button>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <el-input
+              v-model="logFilterQuery"
+              size="small"
+              placeholder="搜索文件路径或片名..."
+              clearable
+              style="width: 210px;"
+              @keyup.enter="loadTaskLogs"
+              @clear="loadTaskLogs"
+            />
+            <el-button size="small" :icon="Refresh" :loading="taskLogsLoading" @click="loadTaskLogs">刷新</el-button>
+          </div>
+        </div>
+
+        <el-table
+          v-loading="taskLogsLoading"
+          :data="taskLogs"
+          height="100%"
+          style="flex: 1;"
+          empty-text="暂无扫描详细记录"
+        >
+          <el-table-column label="时间" width="88">
+            <template #default="{ row }">
+              <span class="muted mono" style="font-size: 12px;">{{ formatClock(row.created_at) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="结果" width="102">
+            <template #default="{ row }">
+              <el-tag size="small" :type="logActionTagType(row.action)">
+                {{ logActionLabel(row.action) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="文件 / 影片" min-width="240">
+            <template #default="{ row }">
+              <div v-if="row.title" style="font-weight: 600;">{{ row.title }}</div>
+              <div v-if="row.rel_path" class="muted mono" style="font-size: 12px; word-break: break-all;">
+                {{ row.rel_path }}
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="详细说明" min-width="220">
+            <template #default="{ row }">
+              <span style="font-size: 12px;">{{ row.detail || '-' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="耗时" width="82" align="right">
+            <template #default="{ row }">
+              <span class="muted mono" style="font-size: 12px;">
+                {{ row.duration_ms > 0 ? `${row.duration_ms}ms` : '-' }}
+              </span>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <div class="muted" style="font-size: 12px; text-align: right;">
+          当前显示 {{ taskLogs.length }} / 共 {{ taskLogsTotal }} 条记录（倒序实时更新）
+        </div>
+      </div>
+    </el-drawer>
   </div>
 </template>

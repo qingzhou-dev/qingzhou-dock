@@ -20,7 +20,15 @@ import (
 	"github.com/qingzhou-dev/qingzhou-dock/internal/storage"
 )
 
+type processOutcome struct {
+	isMatched bool
+	action    string // "matched" | "unmatched" | "skipped" | "relocated"
+	item      *model.MediaItem
+	detail    string
+}
+
 func (m *Manager) executeLibraryScan(ctx context.Context, taskID, libraryID int64, forceRescrape bool) error {
+	scanStartedAt := time.Now()
 	lib, err := m.store.GetLibrary(ctx, libraryID)
 	if err != nil {
 		return err
@@ -58,32 +66,101 @@ func (m *Manager) executeLibraryScan(ctx context.Context, taskID, libraryID int6
 	}
 
 	total := len(discovered)
-	processed, matched, unmatched := 0, 0, 0
+	processed, matched, unmatched, skipped, relocated, errCount := 0, 0, 0, 0, 0, 0
 	seriesCache := make(map[string]*model.MediaItem)
 	seasonCache := make(map[string]*scraper.SeasonDetails)
 
 	_ = m.store.UpdateTaskProgress(ctx, taskID, total, 0, 0, 0)
+	if t, gErr := m.store.GetScanTask(ctx, taskID); gErr == nil {
+		m.broadcast("task_progress", t)
+	}
 
+	modeLabel := "增量扫描"
+	if forceRescrape {
+		modeLabel = "强制重新刮削"
+	}
+	m.emitTaskLog(ctx, &model.ScanTaskLog{
+		TaskID: taskID,
+		Level:  "info",
+		Action: "scan_start",
+		Title:  lib.Name,
+		Detail: fmt.Sprintf("开始%s「%s」，共发现 %d 个媒体文件", modeLabel, lib.Name, total),
+	})
+
+	lastProgressBroadcast := time.Now()
 	for _, src := range discovered {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		isMatched, err := m.processDiscoveredSource(ctx, lib, drv, src, seriesCache, seasonCache, forceRescrape)
-		if err == nil {
-			if isMatched {
+		itemStart := time.Now()
+		outcome, procErr := m.processDiscoveredSource(ctx, lib, drv, src, seriesCache, seasonCache, forceRescrape)
+		elapsedMs := time.Since(itemStart).Milliseconds()
+
+		if procErr != nil {
+			errCount++
+			m.emitTaskLog(ctx, &model.ScanTaskLog{
+				TaskID:     taskID,
+				Level:      "error",
+				Action:     "error",
+				RelPath:    src.RelPath,
+				Detail:     procErr.Error(),
+				DurationMs: elapsedMs,
+			})
+		} else {
+			if outcome.isMatched {
 				matched++
 			} else {
 				unmatched++
 			}
+			switch outcome.action {
+			case "skipped":
+				skipped++
+			case "relocated":
+				relocated++
+			}
+			level := "info"
+			if outcome.action == "unmatched" {
+				level = "warn"
+			}
+			var itemIDPtr *int64
+			title, matchStatus := "", ""
+			if outcome.item != nil {
+				v := outcome.item.ID
+				itemIDPtr = &v
+				title = outcome.item.Title
+				matchStatus = string(outcome.item.MatchStatus)
+			}
+			m.emitTaskLog(ctx, &model.ScanTaskLog{
+				TaskID:      taskID,
+				Level:       level,
+				Action:      outcome.action,
+				RelPath:     src.RelPath,
+				MediaItemID: itemIDPtr,
+				Title:       title,
+				MatchStatus: matchStatus,
+				Detail:      outcome.detail,
+				DurationMs:  elapsedMs,
+			})
 		}
 		processed++
-		if processed%5 == 0 || processed == total {
+		if processed%5 == 0 || processed == total || time.Since(lastProgressBroadcast) >= 400*time.Millisecond {
+			lastProgressBroadcast = time.Now()
 			_ = m.store.UpdateTaskProgress(ctx, taskID, total, processed, matched, unmatched)
 			if t, gErr := m.store.GetScanTask(ctx, taskID); gErr == nil {
+				t.CurrentFile = src.RelPath
 				m.broadcast("task_progress", t)
 			}
 		}
 	}
+
+	m.emitTaskLog(ctx, &model.ScanTaskLog{
+		TaskID:     taskID,
+		Level:      "info",
+		Action:     "scan_end",
+		Title:      lib.Name,
+		Detail:     fmt.Sprintf("扫描完成：共 %d 个文件（匹配/已识别 %d · 跳过未变 %d · 重定位 %d · 待确认 %d · 异常 %d）", total, matched, skipped, relocated, unmatched, errCount),
+		DurationMs: time.Since(scanStartedAt).Milliseconds(),
+	})
 	return nil
 }
 
@@ -95,7 +172,7 @@ func (m *Manager) processDiscoveredSource(
 	seriesCache map[string]*model.MediaItem,
 	seasonCache map[string]*scraper.SeasonDetails,
 	forceRescrape bool,
-) (bool, error) {
+) (processOutcome, error) {
 	existing, err := m.store.FindSourceByMountPath(ctx, lib.MountID, src.RelPath)
 	var existingItem *model.MediaItem
 	if err == nil && existing != nil {
@@ -108,7 +185,12 @@ func (m *Manager) processDiscoveredSource(
 					existing.IsMissing = false
 					_, _ = m.store.UpsertMediaSource(ctx, existing)
 				}
-				return existingItem.MatchStatus != model.MatchUnmatched, nil
+				return processOutcome{
+					isMatched: true,
+					action:    "skipped",
+					item:      existingItem,
+					detail:    "文件大小、修改时间与指纹未变化，跳过重复刮削",
+				}, nil
 			}
 		}
 	}
@@ -116,6 +198,7 @@ func (m *Manager) processDiscoveredSource(
 	// Check fingerprint relocation for moved/renamed files.
 	if existing == nil && src.Fingerprint != "" {
 		if relocated, rErr := m.store.FindRelocatableSourceByFingerprint(ctx, lib.MountID, src.Fingerprint); rErr == nil {
+			oldPath := relocated.RelPath
 			relocated.RelPath = src.RelPath
 			relocated.MtimeUnix = src.MtimeUnix
 			relocated.IsMissing = false
@@ -124,7 +207,12 @@ func (m *Manager) processDiscoveredSource(
 				_ = m.syncExternalSubtitlesOnly(ctx, relocated.ID, src.ExternalSubtitles)
 				item, _ := m.store.GetMediaItem(ctx, relocated.MediaItemID)
 				if !forceRescrape {
-					return item != nil && item.MatchStatus != model.MatchUnmatched, nil
+					return processOutcome{
+						isMatched: item != nil && item.MatchStatus != model.MatchUnmatched,
+						action:    "relocated",
+						item:      item,
+						detail:    fmt.Sprintf("指纹重定位：%s -> %s", oldPath, src.RelPath),
+					}, nil
 				}
 				existing = relocated
 				existingItem = item
@@ -141,7 +229,7 @@ func (m *Manager) processDiscoveredSource(
 		item, err = m.resolveEpisodeItem(ctx, lib, src, parsed, existingItem, seriesCache, seasonCache, forceRescrape)
 	}
 	if err != nil {
-		return false, err
+		return processOutcome{}, err
 	}
 
 	var srcRecord model.MediaSource
@@ -183,7 +271,7 @@ func (m *Manager) processDiscoveredSource(
 
 	savedSrc, err := m.store.UpsertMediaSource(ctx, &srcRecord)
 	if err != nil {
-		return false, err
+		return processOutcome{}, err
 	}
 	if probedNow || !alreadyProbed {
 		for _, extSub := range src.ExternalSubtitles {
@@ -198,7 +286,7 @@ func (m *Manager) processDiscoveredSource(
 			})
 		}
 		if err := m.store.ReplaceSourceStreams(ctx, savedSrc.ID, streams); err != nil {
-			return false, err
+			return processOutcome{}, err
 		}
 	} else {
 		_ = m.syncExternalSubtitlesOnly(ctx, savedSrc.ID, src.ExternalSubtitles)
@@ -209,7 +297,61 @@ func (m *Manager) processDiscoveredSource(
 		m.tryExtractFramePoster(ctx, drv, item, savedSrc)
 	}
 
-	return item.MatchStatus != model.MatchUnmatched, nil
+	isMatched := item.MatchStatus != model.MatchUnmatched
+	action := "matched"
+	if !isMatched {
+		action = "unmatched"
+	}
+	detail := buildOutcomeDetail(parsed, item, savedSrc, probedNow, len(src.ExternalSubtitles))
+	return processOutcome{
+		isMatched: isMatched,
+		action:    action,
+		item:      item,
+		detail:    detail,
+	}, nil
+}
+
+func buildOutcomeDetail(parsed parser.ParsedMedia, item *model.MediaItem, src *model.MediaSource, probed bool, extSubCount int) string {
+	var parts []string
+	if item != nil {
+		switch item.MatchStatus {
+		case model.MatchMatched:
+			if strings.HasPrefix(item.IMDBID, "metatube:") {
+				parts = append(parts, "MetaTube "+strings.TrimPrefix(item.IMDBID, "metatube:"))
+			} else if item.TMDBID != nil {
+				parts = append(parts, fmt.Sprintf("TMDB #%d", *item.TMDBID))
+			} else {
+				parts = append(parts, "自动匹配")
+			}
+		case model.MatchManual:
+			parts = append(parts, "人工匹配")
+		case model.MatchLocal:
+			parts = append(parts, "本地元数据")
+		default:
+			if parsed.Title != "" {
+				parts = append(parts, fmt.Sprintf("解析片名「%s」未找到精确匹配", parsed.Title))
+			} else {
+				parts = append(parts, "未匹配到元数据")
+			}
+		}
+	}
+	if src != nil && src.Width > 0 && src.Height > 0 {
+		res := fmt.Sprintf("%dx%d", src.Width, src.Height)
+		if src.VideoCodec != "" {
+			res += " " + src.VideoCodec
+		}
+		if src.HDRType != "" {
+			res += " " + src.HDRType
+		}
+		parts = append(parts, res)
+	}
+	if probed {
+		parts = append(parts, "已探针解析")
+	}
+	if extSubCount > 0 {
+		parts = append(parts, fmt.Sprintf("外挂字幕 %d 条", extSubCount))
+	}
+	return strings.Join(parts, " · ")
 }
 
 func (m *Manager) resolveMovieItem(

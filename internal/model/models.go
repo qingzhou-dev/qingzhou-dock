@@ -260,11 +260,26 @@ type ScanTask struct {
 	ProcessedFiles int        `json:"processed_files"`
 	MatchedCount   int        `json:"matched_count"`
 	UnmatchedCount int        `json:"unmatched_count"`
+	CurrentFile    string     `json:"current_file,omitempty"`
 	ErrorMessage   string     `json:"error_message"`
 	PayloadJSON    string     `json:"payload_json"`
 	StartedAt      *time.Time `json:"started_at,omitempty"`
 	FinishedAt     *time.Time `json:"finished_at,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
+}
+
+type ScanTaskLog struct {
+	ID          int64     `json:"id"`
+	TaskID      int64     `json:"task_id"`
+	Level       string    `json:"level"`
+	Action      string    `json:"action"`
+	RelPath     string    `json:"rel_path"`
+	MediaItemID *int64    `json:"media_item_id,omitempty"`
+	Title       string    `json:"title"`
+	MatchStatus string    `json:"match_status"`
+	Detail      string    `json:"detail"`
+	DurationMs  int64     `json:"duration_ms"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type AuditLog struct {

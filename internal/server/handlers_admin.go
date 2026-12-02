@@ -894,6 +894,42 @@ func (s *Server) handleAdminListTasks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tasks)
 }
 
+func (s *Server) handleAdminListTaskLogs(w http.ResponseWriter, r *http.Request) {
+	taskID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || taskID <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid task id")
+		return
+	}
+	taskRec, err := s.store.GetScanTask(r.Context(), taskID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "task not found")
+		return
+	}
+	logs, total, err := s.store.ListScanTaskLogs(
+		r.Context(),
+		taskID,
+		r.URL.Query().Get("action"),
+		r.URL.Query().Get("level"),
+		r.URL.Query().Get("q"),
+		parseIntQuery(r, "limit", 200),
+		parseIntQuery(r, "offset", 0),
+	)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	summary, _ := s.store.SummarizeScanTaskLogs(r.Context(), taskID)
+	if summary == nil {
+		summary = map[string]int{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task":    taskRec,
+		"items":   logs,
+		"total":   total,
+		"summary": summary,
+	})
+}
+
 func (s *Server) handleAdminTaskEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {

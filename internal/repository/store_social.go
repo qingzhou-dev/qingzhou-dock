@@ -927,6 +927,118 @@ func (s *Store) RecoverStuckTasks(ctx context.Context) error {
 	return err
 }
 
+func (s *Store) InsertScanTaskLog(ctx context.Context, entry *model.ScanTaskLog) (*model.ScanTaskLog, error) {
+	if entry.Level == "" {
+		entry.Level = "info"
+	}
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO scan_task_logs(task_id, level, action, rel_path, media_item_id, title, match_status, detail, duration_ms)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, entry.TaskID, entry.Level, entry.Action, entry.RelPath, entry.MediaItemID, entry.Title, entry.MatchStatus, entry.Detail, entry.DurationMs)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return entry, nil
+	}
+	var out model.ScanTaskLog
+	var itemID sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT id, task_id, level, action, rel_path, media_item_id, title, match_status, detail, duration_ms, created_at
+		FROM scan_task_logs WHERE id = ?
+	`, id).Scan(&out.ID, &out.TaskID, &out.Level, &out.Action, &out.RelPath, &itemID, &out.Title, &out.MatchStatus, &out.Detail, &out.DurationMs, &out.CreatedAt); err != nil {
+		return entry, nil
+	}
+	if itemID.Valid {
+		v := itemID.Int64
+		out.MediaItemID = &v
+	}
+	return &out, nil
+}
+
+func (s *Store) ListScanTaskLogs(ctx context.Context, taskID int64, action, level, queryStr string, limit, offset int) ([]model.ScanTaskLog, int, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	conds := []string{"task_id = ?"}
+	args := []any{taskID}
+
+	if action = strings.TrimSpace(action); action != "" {
+		conds = append(conds, "action = ?")
+		args = append(args, action)
+	}
+	if level = strings.TrimSpace(level); level != "" {
+		conds = append(conds, "level = ?")
+		args = append(args, level)
+	}
+	if q := strings.TrimSpace(queryStr); q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, "(rel_path LIKE ? OR title LIKE ? OR detail LIKE ?)")
+		args = append(args, like, like, like)
+	}
+
+	where := strings.Join(conds, " AND ")
+	var total int
+	if err := s.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM scan_task_logs WHERE %s`, where), args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	listArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
+		SELECT id, task_id, level, action, rel_path, media_item_id, title, match_status, detail, duration_ms, created_at
+		FROM scan_task_logs
+		WHERE %s
+		ORDER BY id DESC
+		LIMIT ? OFFSET ?
+	`, where), listArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]model.ScanTaskLog, 0)
+	for rows.Next() {
+		var item model.ScanTaskLog
+		var itemID sql.NullInt64
+		if err := rows.Scan(
+			&item.ID, &item.TaskID, &item.Level, &item.Action, &item.RelPath,
+			&itemID, &item.Title, &item.MatchStatus, &item.Detail, &item.DurationMs, &item.CreatedAt,
+		); err != nil {
+			return nil, 0, err
+		}
+		if itemID.Valid {
+			v := itemID.Int64
+			item.MediaItemID = &v
+		}
+		out = append(out, item)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) SummarizeScanTaskLogs(ctx context.Context, taskID int64) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT action, COUNT(*) FROM scan_task_logs WHERE task_id = ? GROUP BY action
+	`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	summary := make(map[string]int)
+	for rows.Next() {
+		var action string
+		var cnt int
+		if err := rows.Scan(&action, &cnt); err == nil {
+			summary[action] = cnt
+		}
+	}
+	return summary, rows.Err()
+}
+
 func scanMediaSourceFromRows(rows *sql.Rows) (*model.MediaSource, error) {
 	var src model.MediaSource
 	var stype, srole, bdmvJSON string

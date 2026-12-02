@@ -171,9 +171,32 @@ export interface ScanTask {
   processed_files: number
   matched_count: number
   unmatched_count: number
+  current_file?: string
   error_message: string
+  started_at?: string
   created_at: string
   finished_at?: string
+}
+
+export interface ScanTaskLog {
+  id: number
+  task_id: number
+  level: 'info' | 'warn' | 'error'
+  action: 'scan_start' | 'matched' | 'unmatched' | 'skipped' | 'relocated' | 'error' | 'scan_end' | string
+  rel_path: string
+  media_item_id?: number
+  title: string
+  match_status: string
+  detail: string
+  duration_ms: number
+  created_at: string
+}
+
+export interface ScanTaskLogsResponse {
+  task: ScanTask
+  items: ScanTaskLog[]
+  total: number
+  summary: Record<string, number>
 }
 
 export interface AuditLog {
@@ -487,6 +510,18 @@ export const api = {
     }>(`/api/v1/admin/settings/test-metatube?q=${encodeURIComponent(q)}`, { method: 'POST' }),
 
   listTasks: () => request<ScanTask[]>('/api/v1/admin/tasks'),
+  listTaskLogs: (
+    taskId: number,
+    params: { action?: string; level?: string; q?: string; limit?: number; offset?: number } = {},
+  ) => {
+    const qs = new URLSearchParams()
+    if (params.action) qs.set('action', params.action)
+    if (params.level) qs.set('level', params.level)
+    if (params.q) qs.set('q', params.q)
+    if (params.limit) qs.set('limit', String(params.limit))
+    if (params.offset) qs.set('offset', String(params.offset))
+    return request<ScanTaskLogsResponse>(`/api/v1/admin/tasks/${taskId}/logs?${qs.toString()}`)
+  },
   systemStats: () =>
     request<{
       system: SystemStats

@@ -366,6 +366,31 @@ func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
 	if int(favRes["total"].(float64)) != 1 {
 		t.Fatalf("expected 1 favorited item, got %+v", favRes)
 	}
+
+	// 16. Admin scan task logs endpoint returns task, logs, total, and summary
+	tk, err := store.CreateScanTask(ctx, &model.ScanTask{TaskType: task.TaskTypeScanLibrary, LibraryID: &libID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = store.InsertScanTaskLog(ctx, &model.ScanTaskLog{
+		TaskID:      tk.ID,
+		Level:       "info",
+		Action:      "matched",
+		RelPath:     "test_movie.mp4",
+		MediaItemID: &mv.ID,
+		Title:       mv.Title,
+		MatchStatus: string(model.MatchLocal),
+		Detail:      "本地元数据",
+		DurationMs:  12,
+	})
+	taskLogsRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/tasks/"+strconv.FormatInt(tk.ID, 10)+"/logs", adminToken, nil, http.StatusOK)
+	if int(taskLogsRes["total"].(float64)) != 1 {
+		t.Fatalf("expected 1 scan task log, got %+v", taskLogsRes)
+	}
+	summaryMap, _ := taskLogsRes["summary"].(map[string]any)
+	if int(summaryMap["matched"].(float64)) != 1 {
+		t.Fatalf("expected summary matched=1, got %+v", taskLogsRes)
+	}
 }
 
 func TestTrafficTrackerLifecycle(t *testing.T) {

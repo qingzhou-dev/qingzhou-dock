@@ -119,6 +119,10 @@ func TestScanAndScrapePipelineWithMockTMDBAndRelocation(t *testing.T) {
 	if total2 != 1 {
 		t.Fatalf("expected relocated movie not to duplicate item, got total=%d", total2)
 	}
+	sum2, err := store.SummarizeScanTaskLogs(ctx, taskRec2.ID)
+	if err != nil || sum2["relocated"] != 1 || sum2["scan_start"] != 1 || sum2["scan_end"] != 1 {
+		t.Fatalf("expected relocated + start/end logs for task2, got %+v (%v)", sum2, err)
+	}
 
 	// Self-shot personal video with 0 TMDB results should become MatchLocal and extract frame poster automatically.
 	// Ambiguous match ("Holiday.mp4" -> "The Holiday" without year) should become MatchUnmatched without false-matching.
@@ -145,6 +149,10 @@ func TestScanAndScrapePipelineWithMockTMDBAndRelocation(t *testing.T) {
 	unmatchedItems, unmatchedTotal, err := store.ListMediaItems(ctx, repository.ItemFilter{LibraryID: lib.ID, MatchStatus: string(model.MatchUnmatched)})
 	if err != nil || unmatchedTotal != 1 || unmatchedItems[0].Title != "Holiday" {
 		t.Fatalf("expected Holiday to land in unmatched, got total=%d items=%+v err=%v", unmatchedTotal, unmatchedItems, err)
+	}
+	logs3, logTotal3, err := store.ListScanTaskLogs(ctx, taskRec3.ID, "unmatched", "", "", 50, 0)
+	if err != nil || logTotal3 != 1 || len(logs3) != 1 || logs3[0].RelPath != "Holiday.mp4" {
+		t.Fatalf("expected 1 unmatched scan log for Holiday.mp4, got total=%d logs=%+v (%v)", logTotal3, logs3, err)
 	}
 	markedLocal, err := mgr.MarkItemLocal(ctx, unmatchedItems[0].ID)
 	if err != nil || markedLocal.MatchStatus != model.MatchLocal || markedLocal.PosterPath == "" {
