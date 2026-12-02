@@ -782,7 +782,7 @@ func (m *Manager) ReidentifyItem(ctx context.Context, itemID, tmdbID int64) (*mo
 		_ = m.refreshSeriesChildrenMetadata(ctx, updated)
 		return updated, nil
 	default:
-		return nil, fmt.Errorf("reidentify is only supported on movie or series items, got %q", item.ItemType)
+		return nil, fmt.Errorf("仅支持对电影或剧集条目执行重新识别（当前类型：%s）", item.ItemType)
 	}
 }
 
@@ -796,7 +796,7 @@ func (m *Manager) ReidentifyItemByMetaTube(ctx context.Context, itemID int64, pr
 		return nil, err
 	}
 	if item.ItemType != model.ItemMovie {
-		return nil, fmt.Errorf("MetaTube reidentify is only supported on movie items, got %q", item.ItemType)
+		return nil, fmt.Errorf("MetaTube 仅支持对电影条目执行重新识别（当前类型：%s）", item.ItemType)
 	}
 	details, err := m.metatube.GetMovie(ctx, providerID)
 	if err != nil {

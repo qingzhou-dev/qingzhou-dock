@@ -13,7 +13,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-var ErrInvalidToken = errors.New("invalid or expired token")
+var ErrInvalidToken = errors.New("登录令牌无效或已过期")
 
 // Claims holds JWT user identity fields.
 type Claims struct {

@@ -22,7 +22,7 @@ const (
 	DefaultTMDBImageBase = "https://image.tmdb.org/t/p"
 )
 
-var ErrNoAPIKey = errors.New("TMDB API key is not configured")
+var ErrNoAPIKey = errors.New("未配置 TMDB API 密钥")
 
 // TMDBConfig configures the TMDB metadata client.
 type TMDBConfig struct {
@@ -818,7 +818,7 @@ func buildHTTPClient(proxyRaw string, timeout time.Duration) (*http.Client, erro
 	if trimmed != "" {
 		u, err := url.Parse(trimmed)
 		if err != nil {
-			return nil, fmt.Errorf("parse proxy url: %w", err)
+			return nil, fmt.Errorf("解析代理地址失败：%w", err)
 		}
 		switch strings.ToLower(u.Scheme) {
 		case "http", "https":
@@ -831,14 +831,14 @@ func buildHTTPClient(proxyRaw string, timeout time.Duration) (*http.Client, erro
 			}
 			dialer, err := proxy.SOCKS5("tcp", u.Host, auth, proxy.Direct)
 			if err != nil {
-				return nil, fmt.Errorf("init socks5 proxy: %w", err)
+				return nil, fmt.Errorf("初始化 SOCKS5 代理失败：%w", err)
 			}
 			transport.Proxy = nil
 			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return dialer.Dial(network, addr)
 			}
 		default:
-			return nil, fmt.Errorf("unsupported proxy scheme %q", u.Scheme)
+			return nil, fmt.Errorf("不支持的代理协议 %q", u.Scheme)
 		}
 	}
 

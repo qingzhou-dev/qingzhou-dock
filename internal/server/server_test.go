@@ -437,6 +437,120 @@ func TestTrafficTrackerLifecycle(t *testing.T) {
 	}
 }
 
+func TestLoginBruteForceLockoutAndRecovery(t *testing.T) {
+	tmp := t.TempDir()
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "lockout.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	store := repository.NewStore(db)
+	ctx := context.Background()
+	tmdb, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := task.NewManager(store, tmdb, imgCache, nil, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	now := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
+	srv := New(store, mgr, tmdb, imgCache, "test-jwt-secret-lockout-1234567890", tmp)
+	srv.loginGuard.now = func() time.Time { return now }
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	_ = doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/auth/setup", "", map[string]string{
+		"username": "admin", "password": "correct-password-123",
+	}, http.StatusCreated)
+
+	postLogin := func(ip, password string) (int, map[string]any, string) {
+		body, _ := json.Marshal(map[string]string{
+			"username": "admin",
+			"password": password,
+		})
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/login", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if ip != "" {
+			req.Header.Set("X-Forwarded-For", ip)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out, resp.Header.Get("Retry-After")
+	}
+
+	attackerIP := "198.51.100.10"
+	otherIP := "198.51.100.20"
+
+	// 1-4th failed attempts -> 401 with Chinese remaining attempts message
+	for i := 1; i < defaultMaxLoginFailures; i++ {
+		code, out, _ := postLogin(attackerIP, "wrong-password")
+		if code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401, got %d (%+v)", i, code, out)
+		}
+		errMsg, _ := out["error"].(string)
+		if !strings.Contains(errMsg, "用户名或密码错误") || !strings.Contains(errMsg, "10 分钟") {
+			t.Fatalf("attempt %d: expected Chinese warning message, got %q", i, errMsg)
+		}
+	}
+
+	// 5th failed attempt -> triggers 10-minute IP lockout (429 + Retry-After)
+	code, out, retryAfter := postLogin(attackerIP, "wrong-password")
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("5th attempt: expected 429, got %d (%+v)", code, out)
+	}
+	if retryAfter != "600" {
+		t.Fatalf("expected Retry-After=600, got %q", retryAfter)
+	}
+	if errMsg, _ := out["error"].(string); !strings.Contains(errMsg, "已被锁定") {
+		t.Fatalf("expected Chinese lockout message, got %q", errMsg)
+	}
+
+	// Even correct password is blocked while IP is locked
+	now = now.Add(5 * time.Minute)
+	code, out, retryAfter = postLogin(attackerIP, "correct-password-123")
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("locked login with valid password: expected 429, got %d (%+v)", code, out)
+	}
+	if retryAfter != "300" {
+		t.Fatalf("expected Retry-After=300 after 5m, got %q", retryAfter)
+	}
+
+	// Different IP is unaffected
+	code, out, _ = postLogin(otherIP, "correct-password-123")
+	if code != http.StatusOK || out["access_token"] == "" {
+		t.Fatalf("other IP should not be locked: code=%d out=%+v", code, out)
+	}
+
+	// After 10 minutes pass, attackerIP unlocks and can log in cleanly
+	now = now.Add(5 * time.Minute)
+	code, out, _ = postLogin(attackerIP, "correct-password-123")
+	if code != http.StatusOK || out["access_token"] == "" {
+		t.Fatalf("expected unlock after 10 minutes: code=%d out=%+v", code, out)
+	}
+
+	// Verify unauthorized error message is Chinese
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/auth/me", nil)
+	unauthResp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unauthResp.Body.Close()
+	var unauthOut map[string]any
+	_ = json.NewDecoder(unauthResp.Body).Decode(&unauthOut)
+	if msg, _ := unauthOut["error"].(string); !strings.Contains(msg, "缺少认证令牌") {
+		t.Fatalf("expected Chinese missing token message, got %q", msg)
+	}
+}
+
 func doJSON(t *testing.T, client *http.Client, method, urlStr, bearer string, body any, expectStatus int) map[string]any {
 	t.Helper()
 	var rdr *bytes.Reader

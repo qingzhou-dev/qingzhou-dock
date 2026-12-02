@@ -247,7 +247,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const text = await resp.text()
   const data = text ? JSON.parse(text) : null
   if (!resp.ok) {
-    throw new Error(data?.error || `HTTP ${resp.status}`)
+    throw new Error(data?.error || `请求失败（HTTP ${resp.status}）`)
   }
   return data as T
 }
@@ -463,7 +463,7 @@ export const api = {
       body: fd,
     })
     const data = await resp.json()
-    if (!resp.ok) throw new Error(data?.error || `HTTP ${resp.status}`)
+    if (!resp.ok) throw new Error(data?.error || `请求失败（HTTP ${resp.status}）`)
     return data as MediaItem
   },
   updateItem: (id: number, payload: Partial<MediaItem>) =>

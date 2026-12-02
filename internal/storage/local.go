@@ -22,11 +22,11 @@ type LocalDriver struct {
 // NewLocalDriver creates a LocalDriver rooted at basePath.
 func NewLocalDriver(basePath string) (*LocalDriver, error) {
 	if strings.TrimSpace(basePath) == "" {
-		return nil, errors.New("basePath must not be empty")
+		return nil, errors.New("存储挂载路径不能为空")
 	}
 	abs, err := filepath.Abs(basePath)
 	if err != nil {
-		return nil, fmt.Errorf("resolve basePath: %w", err)
+		return nil, fmt.Errorf("解析存储路径失败：%w", err)
 	}
 	return &LocalDriver{basePath: abs}, nil
 }
@@ -44,10 +44,10 @@ func (d *LocalDriver) resolve(relPath string) (string, string, error) {
 	joined := filepath.Join(d.basePath, filepath.FromSlash(trimmed))
 	relCheck, err := filepath.Rel(d.basePath, joined)
 	if err != nil {
-		return "", "", fmt.Errorf("validate path: %w", err)
+		return "", "", fmt.Errorf("校验路径失败：%w", err)
 	}
 	if relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
-		return "", "", fmt.Errorf("path escapes mount root: %q", relPath)
+		return "", "", fmt.Errorf("路径超出存储挂载根目录：%q", relPath)
 	}
 	return joined, filepath.ToSlash(trimmed), nil
 }

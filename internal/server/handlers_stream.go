@@ -96,12 +96,12 @@ func (s *Server) buildStreamSessionInfo(r *http.Request, user *model.User, src *
 func (s *Server) handleStreamSource(w http.ResponseWriter, r *http.Request) {
 	sourceID, err := strconv.ParseInt(chi.URLParam(r, "sourceId"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid source id")
+		writeError(w, http.StatusBadRequest, "无效的媒体文件 ID")
 		return
 	}
 	src, user, ok := s.authorizeSourceStream(r, sourceID)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "invalid playback token or unauthorized")
+		writeError(w, http.StatusUnauthorized, "播放令牌无效、已过期或无访问权限")
 		return
 	}
 
@@ -142,16 +142,16 @@ func (s *Server) handleStreamSource(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStreamBDMVFile(w http.ResponseWriter, r *http.Request) {
 	sourceID, err := strconv.ParseInt(chi.URLParam(r, "sourceId"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid source id")
+		writeError(w, http.StatusBadRequest, "无效的媒体文件 ID")
 		return
 	}
 	src, user, ok := s.authorizeSourceStream(r, sourceID)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		writeError(w, http.StatusUnauthorized, "未授权访问")
 		return
 	}
 	if src.SourceType != model.SourceBDMV {
-		writeError(w, http.StatusBadRequest, "source is not a BDMV folder")
+		writeError(w, http.StatusBadRequest, "该媒体文件不是蓝光原盘 (BDMV) 目录")
 		return
 	}
 
@@ -164,7 +164,7 @@ func (s *Server) handleStreamBDMVFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !allowed {
-		writeError(w, http.StatusNotFound, "bdmv file not found")
+		writeError(w, http.StatusNotFound, "蓝光原盘文件不存在")
 		return
 	}
 
@@ -180,17 +180,17 @@ func (s *Server) handleStreamBDMVFile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDownloadSubtitle(w http.ResponseWriter, r *http.Request) {
 	streamID, err := strconv.ParseInt(chi.URLParam(r, "streamId"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid stream id")
+		writeError(w, http.StatusBadRequest, "无效的字幕流 ID")
 		return
 	}
 	st, err := s.store.GetMediaStream(r.Context(), streamID)
 	if err != nil || !st.IsExternal || st.RelPath == "" {
-		writeError(w, http.StatusNotFound, "external subtitle not found")
+		writeError(w, http.StatusNotFound, "外挂字幕文件不存在")
 		return
 	}
 	src, _, ok := s.authorizeSourceStream(r, st.SourceID)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		writeError(w, http.StatusUnauthorized, "未授权访问")
 		return
 	}
 	s.serveDriverFile(w, r, src.MountID, st.RelPath, src.MtimeUnix, "")
@@ -199,7 +199,7 @@ func (s *Server) handleDownloadSubtitle(w http.ResponseWriter, r *http.Request) 
 func (s *Server) serveDriverFile(w http.ResponseWriter, r *http.Request, mountID int64, relPath string, mtimeUnix int64, sessionKey string) {
 	mount, err := s.store.GetMount(r.Context(), mountID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "storage mount not found")
+		writeError(w, http.StatusNotFound, "存储挂载点不存在")
 		return
 	}
 	drv, err := storage.NewDriver(*mount)
@@ -217,7 +217,7 @@ func (s *Server) serveDriverFile(w http.ResponseWriter, r *http.Request, mountID
 
 	rs, err := drv.Open(r.Context(), relPath)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "media file not found on storage")
+		writeError(w, http.StatusNotFound, "存储中未找到该媒体文件")
 		return
 	}
 	defer rs.Close()
@@ -252,7 +252,7 @@ func (s *Server) handleServeImage(w http.ResponseWriter, r *http.Request) {
 	relKey := category + "/" + key
 	filePath, ok := s.imgCache.ResolveExisting(relKey, size)
 	if !ok {
-		writeError(w, http.StatusNotFound, "image not found")
+		writeError(w, http.StatusNotFound, "图片不存在")
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=86400")

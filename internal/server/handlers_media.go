@@ -103,7 +103,7 @@ func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
 
 	reqLibID := parseInt64Query(r, "library_id", 0)
 	if reqLibID > 0 && !containsInt64(allowedIDs, reqLibID) {
-		writeError(w, http.StatusForbidden, "no permission to access this library")
+		writeError(w, http.StatusForbidden, "没有权限访问该媒体库")
 		return
 	}
 
@@ -150,17 +150,17 @@ func (s *Server) handleGetItemDetail(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid item id")
+		writeError(w, http.StatusBadRequest, "无效的媒体条目 ID")
 		return
 	}
 	detail, err := s.store.GetItemDetail(r.Context(), u.ID, id)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "item not found")
+		writeError(w, http.StatusNotFound, "媒体条目不存在")
 		return
 	}
 	allowedIDs, _ := s.store.GetUserLibraryIDs(r.Context(), u)
 	if !containsInt64(allowedIDs, detail.Item.LibraryID) {
-		writeError(w, http.StatusForbidden, "no permission to access this library")
+		writeError(w, http.StatusForbidden, "没有权限访问该媒体库")
 		return
 	}
 	writeJSON(w, http.StatusOK, detail)
@@ -170,22 +170,22 @@ func (s *Server) handleIssuePlaybackToken(w http.ResponseWriter, r *http.Request
 	u := currentUser(r)
 	sourceID, err := strconv.ParseInt(chi.URLParam(r, "sourceId"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid source id")
+		writeError(w, http.StatusBadRequest, "无效的媒体文件 ID")
 		return
 	}
 	src, err := s.store.GetMediaSource(r.Context(), sourceID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "media source not found")
+		writeError(w, http.StatusNotFound, "媒体文件来源不存在")
 		return
 	}
 	item, err := s.store.GetMediaItem(r.Context(), src.MediaItemID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "media item not found")
+		writeError(w, http.StatusNotFound, "所属媒体条目不存在")
 		return
 	}
 	allowedIDs, _ := s.store.GetUserLibraryIDs(r.Context(), u)
 	if !containsInt64(allowedIDs, item.LibraryID) {
-		writeError(w, http.StatusForbidden, "no permission to stream this library")
+		writeError(w, http.StatusForbidden, "没有权限播放该媒体库内容")
 		return
 	}
 
@@ -215,17 +215,17 @@ func (s *Server) handleReportProgress(w http.ResponseWriter, r *http.Request) {
 		DurationSec int   `json:"duration_sec"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.ItemID <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid playback progress payload")
+		writeError(w, http.StatusBadRequest, "播放进度参数格式错误")
 		return
 	}
 	item, err := s.store.GetMediaItem(r.Context(), req.ItemID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "item not found")
+		writeError(w, http.StatusNotFound, "媒体条目不存在")
 		return
 	}
 	allowedIDs, _ := s.store.GetUserLibraryIDs(r.Context(), u)
 	if !containsInt64(allowedIDs, item.LibraryID) {
-		writeError(w, http.StatusForbidden, "no permission for this library")
+		writeError(w, http.StatusForbidden, "没有权限操作该媒体库")
 		return
 	}
 
@@ -270,14 +270,14 @@ func (s *Server) handleSetWatched(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid item id")
+		writeError(w, http.StatusBadRequest, "无效的媒体条目 ID")
 		return
 	}
 	var req struct {
 		Watched bool `json:"watched"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid payload")
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
 	if err := s.store.SetWatched(r.Context(), u.ID, id, req.Watched); err != nil {
@@ -291,14 +291,14 @@ func (s *Server) handleSetFavorite(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid item id")
+		writeError(w, http.StatusBadRequest, "无效的媒体条目 ID")
 		return
 	}
 	var req struct {
 		Favorite bool `json:"favorite"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid payload")
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
 	if err := s.store.SetFavorite(r.Context(), u.ID, id, req.Favorite); err != nil {
@@ -332,13 +332,13 @@ func (s *Server) handleGetCollectionDetail(w http.ResponseWriter, r *http.Reques
 	u := currentUser(r)
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid collection id")
+		writeError(w, http.StatusBadRequest, "无效的合集 ID")
 		return
 	}
 	allowedIDs, _ := s.store.GetUserLibraryIDs(r.Context(), u)
 	col, items, err := s.store.GetCollectionDetail(r.Context(), id, allowedIDs)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "collection not found")
+		writeError(w, http.StatusNotFound, "合集不存在")
 		return
 	}
 	if items == nil {
@@ -375,13 +375,13 @@ func (s *Server) handleGetPersonDetail(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid person id")
+		writeError(w, http.StatusBadRequest, "无效的演职员 ID")
 		return
 	}
 	allowedIDs, _ := s.store.GetUserLibraryIDs(r.Context(), u)
 	person, items, err := s.store.GetPersonDetail(r.Context(), id, allowedIDs)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "person not found")
+		writeError(w, http.StatusNotFound, "演职员信息不存在")
 		return
 	}
 	if items == nil {

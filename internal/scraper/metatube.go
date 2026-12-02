@@ -134,13 +134,13 @@ func (c *MetaTubeClient) UpdateConfig(cfg MetaTubeConfig) error {
 		u, err := url.Parse(cfg.ProxyURL)
 		if err != nil || u.Scheme == "" || u.Host == "" {
 			c.appendLog("error", "config", "", "", 0, fmt.Sprintf("代理地址格式无效: %s", cfg.ProxyURL))
-			return fmt.Errorf("invalid metatube proxy url %q", cfg.ProxyURL)
+			return fmt.Errorf("MetaTube 代理地址格式无效：%q", cfg.ProxyURL)
 		}
 		switch strings.ToLower(u.Scheme) {
 		case "http", "https", "socks5", "socks5h":
 		default:
 			c.appendLog("error", "config", "", "", 0, fmt.Sprintf("不支持的代理协议: %s", u.Scheme))
-			return fmt.Errorf("unsupported metatube proxy scheme %q", u.Scheme)
+			return fmt.Errorf("不支持的 MetaTube 代理协议：%q", u.Scheme)
 		}
 	}
 
@@ -646,7 +646,7 @@ func (c *MetaTubeClient) LookupActorAvatarAndProfile(ctx context.Context, name s
 func (c *MetaTubeClient) FetchRawImage(ctx context.Context, rawProviderID, rawURL string) ([]byte, string, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
-		return nil, "", errors.New("image url is required")
+		return nil, "", errors.New("图片地址不能为空")
 	}
 	eng, err := c.getOrInitEngine()
 	if err != nil {

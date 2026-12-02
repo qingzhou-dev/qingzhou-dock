@@ -9,7 +9,7 @@ import (
 	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
 )
 
-var ErrNotFound = errors.New("record not found")
+var ErrNotFound = errors.New("记录不存在")
 
 // Store wraps SQLite queries across all domain entities.
 type Store struct {
@@ -492,7 +492,7 @@ func (s *Store) DeleteRole(ctx context.Context, id int64) error {
 		return err
 	}
 	if r.IsSystem {
-		return errors.New("system built-in role cannot be deleted")
+		return errors.New("系统内置角色不可删除")
 	}
 	_, err = s.db.ExecContext(ctx, `DELETE FROM roles WHERE id = ?`, id)
 	return err

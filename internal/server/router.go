@@ -34,6 +34,7 @@ type Server struct {
 	imgCache     *imagecache.Cache
 	sysCollector *sysinfo.Collector
 	traffic      *TrafficTracker
+	loginGuard   *loginGuard
 	dataDir      string
 	jwtSecret    string
 	router       chi.Router
@@ -48,6 +49,7 @@ func New(store *repository.Store, tasks *task.Manager, tmdb *scraper.TMDBClient,
 		imgCache:     imgCache,
 		sysCollector: sysinfo.NewCollector(),
 		traffic:      NewTrafficTracker(),
+		loginGuard:   newLoginGuard(),
 		dataDir:      dataDir,
 		jwtSecret:    jwtSecret,
 	}
@@ -180,17 +182,17 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tokenStr := extractBearerOrQueryToken(r)
 		if tokenStr == "" {
-			writeError(w, http.StatusUnauthorized, "missing authorization token")
+			writeError(w, http.StatusUnauthorized, "缺少认证令牌，请先登录")
 			return
 		}
 		claims, err := auth.ParseJWT(s.jwtSecret, tokenStr)
 		if err != nil {
-			writeError(w, http.StatusUnauthorized, "invalid or expired token")
+			writeError(w, http.StatusUnauthorized, "登录令牌无效或已过期，请重新登录")
 			return
 		}
 		user, err := s.store.GetUserByID(r.Context(), claims.UserID)
 		if err != nil || !user.IsActive {
-			writeError(w, http.StatusUnauthorized, "account disabled or not found")
+			writeError(w, http.StatusUnauthorized, "账号不存在或已被停用")
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxUserKey, user)
@@ -202,12 +204,12 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u := currentUser(r)
 		if u == nil {
-			writeError(w, http.StatusForbidden, "admin permission required")
+			writeError(w, http.StatusForbidden, "需要管理员权限")
 			return
 		}
 		isAdmin, err := s.store.IsUserAdmin(r.Context(), u.ID)
 		if err != nil || !isAdmin {
-			writeError(w, http.StatusForbidden, "admin permission required")
+			writeError(w, http.StatusForbidden, "需要管理员权限")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -232,12 +234,12 @@ func extractBearerOrQueryToken(r *http.Request) string {
 
 func (s *Server) handleSPAOrNotFound(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
-		writeError(w, http.StatusNotFound, "api endpoint not found")
+		writeError(w, http.StatusNotFound, "接口地址不存在")
 		return
 	}
 	dist, err := webembed.DistFS()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "embedded frontend unavailable")
+		writeError(w, http.StatusInternalServerError, "内置前端资源不可用")
 		return
 	}
 
@@ -258,13 +260,13 @@ func (s *Server) handleSPAOrNotFound(w http.ResponseWriter, r *http.Request) {
 	// SPA fallback to index.html for Vue Router history routes.
 	indexFile, err := dist.Open("index.html")
 	if err != nil {
-		writeError(w, http.StatusNotFound, "frontend index.html missing")
+		writeError(w, http.StatusNotFound, "前端首页文件 index.html 缺失")
 		return
 	}
 	defer indexFile.Close()
 	data, err := io.ReadAll(indexFile)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to read index.html")
+		writeError(w, http.StatusInternalServerError, "读取前端首页文件失败")
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

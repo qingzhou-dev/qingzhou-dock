@@ -39,7 +39,7 @@ func (s *Server) handleAdminListMounts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminCreateMount(w http.ResponseWriter, r *http.Request) {
 	var req model.StorageMount
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid mount payload")
+		writeError(w, http.StatusBadRequest, "存储挂载参数格式错误")
 		return
 	}
 	if req.DriverType == "" {
@@ -61,12 +61,12 @@ func (s *Server) handleAdminCreateMount(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminUpdateMount(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid mount id")
+		writeError(w, http.StatusBadRequest, "无效的存储挂载 ID")
 		return
 	}
 	var req model.StorageMount
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid mount payload")
+		writeError(w, http.StatusBadRequest, "存储挂载参数格式错误")
 		return
 	}
 	req.ID = id
@@ -82,7 +82,7 @@ func (s *Server) handleAdminUpdateMount(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminDeleteMount(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid mount id")
+		writeError(w, http.StatusBadRequest, "无效的存储挂载 ID")
 		return
 	}
 	if err := s.store.DeleteMount(r.Context(), id); err != nil {
@@ -110,7 +110,7 @@ func (s *Server) handleAdminListLibraries(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAdminCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	var req model.Library
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid library payload")
+		writeError(w, http.StatusBadRequest, "媒体库参数格式错误")
 		return
 	}
 	created, err := s.store.CreateLibrary(r.Context(), &req)
@@ -126,12 +126,12 @@ func (s *Server) handleAdminCreateLibrary(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAdminUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid library id")
+		writeError(w, http.StatusBadRequest, "无效的媒体库 ID")
 		return
 	}
 	var req model.Library
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid library payload")
+		writeError(w, http.StatusBadRequest, "媒体库参数格式错误")
 		return
 	}
 	req.ID = id
@@ -148,7 +148,7 @@ func (s *Server) handleAdminUpdateLibrary(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAdminDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid library id")
+		writeError(w, http.StatusBadRequest, "无效的媒体库 ID")
 		return
 	}
 	if err := s.store.DeleteLibrary(r.Context(), id); err != nil {
@@ -163,12 +163,12 @@ func (s *Server) handleAdminDeleteLibrary(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAdminScanLibrary(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid library id")
+		writeError(w, http.StatusBadRequest, "无效的媒体库 ID")
 		return
 	}
 	lib, err := s.store.GetLibrary(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "library not found")
+		writeError(w, http.StatusNotFound, "媒体库不存在")
 		return
 	}
 	force := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("force")), "true") || strings.TrimSpace(r.URL.Query().Get("force")) == "1"
@@ -216,7 +216,7 @@ func (s *Server) handleAdminListUnmatched(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAdminSearchTMDB(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" {
-		writeError(w, http.StatusBadRequest, "query parameter q is required")
+		writeError(w, http.StatusBadRequest, "请提供搜索关键词 q")
 		return
 	}
 	year := parseIntQuery(r, "year", 0)
@@ -250,7 +250,7 @@ func (s *Server) handleAdminSearchMetaTube(w http.ResponseWriter, r *http.Reques
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" {
-		writeError(w, http.StatusBadRequest, "query parameter q is required")
+		writeError(w, http.StatusBadRequest, "请提供搜索关键词 q")
 		return
 	}
 	res, err := s.metatube.SearchMovie(r.Context(), q)
@@ -272,7 +272,7 @@ func (s *Server) handleAdminPreviewMetaTubeImage(w http.ResponseWriter, r *http.
 	pid := strings.TrimSpace(r.URL.Query().Get("pid"))
 	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
 	if rawURL == "" {
-		writeError(w, http.StatusBadRequest, "image url is required")
+		writeError(w, http.StatusBadRequest, "请提供图片地址")
 		return
 	}
 	data, ct, err := s.metatube.FetchRawImage(r.Context(), pid, rawURL)
@@ -292,7 +292,7 @@ func (s *Server) handleAdminPreviewMetaTubeImage(w http.ResponseWriter, r *http.
 func (s *Server) handleAdminReidentifyItem(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid item id")
+		writeError(w, http.StatusBadRequest, "无效的媒体条目 ID")
 		return
 	}
 	var req struct {
@@ -300,7 +300,7 @@ func (s *Server) handleAdminReidentifyItem(w http.ResponseWriter, r *http.Reques
 		MetaTubeID string `json:"metatube_id"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid reidentify payload")
+		writeError(w, http.StatusBadRequest, "重新识别参数格式错误")
 		return
 	}
 	mtID := strings.TrimSpace(req.MetaTubeID)
@@ -316,7 +316,7 @@ func (s *Server) handleAdminReidentifyItem(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if req.TMDBID <= 0 {
-		writeError(w, http.StatusBadRequest, "valid tmdb_id or metatube_id is required")
+		writeError(w, http.StatusBadRequest, "请提供有效的 TMDB ID 或 MetaTube ID")
 		return
 	}
 	updated, err := s.tasks.ReidentifyItem(r.Context(), id, req.TMDBID)
@@ -332,7 +332,7 @@ func (s *Server) handleAdminReidentifyItem(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleAdminUpdateItem(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid item id")
+		writeError(w, http.StatusBadRequest, "无效的媒体条目 ID")
 		return
 	}
 	var req struct {
@@ -344,7 +344,7 @@ func (s *Server) handleAdminUpdateItem(w http.ResponseWriter, r *http.Request) {
 		LockedFields  []string `json:"locked_fields"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid payload")
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
 	if err := s.store.UpdateMediaItemManual(r.Context(), id, req.Title, req.OriginalTitle, req.Overview, req.ReleaseDate, req.Year, req.LockedFields); err != nil {
@@ -359,7 +359,7 @@ func (s *Server) handleAdminUpdateItem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminMarkItemLocal(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid item id")
+		writeError(w, http.StatusBadRequest, "无效的媒体条目 ID")
 		return
 	}
 	updated, err := s.tasks.MarkItemLocal(r.Context(), id)
@@ -374,27 +374,27 @@ func (s *Server) handleAdminMarkItemLocal(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAdminUploadItemPoster(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid item id")
+		writeError(w, http.StatusBadRequest, "无效的媒体条目 ID")
 		return
 	}
 	if _, err := s.store.GetMediaItem(r.Context(), id); err != nil {
-		writeError(w, http.StatusNotFound, "item not found")
+		writeError(w, http.StatusNotFound, "媒体条目不存在")
 		return
 	}
 	if err := r.ParseMultipartForm(12 << 20); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid multipart form")
+		writeError(w, http.StatusBadRequest, "上传表单格式错误")
 		return
 	}
 	file, _, err := r.FormFile("file")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "file field is required")
+		writeError(w, http.StatusBadRequest, "请选择要上传的文件")
 		return
 	}
 	defer file.Close()
 
 	data, err := io.ReadAll(io.LimitReader(file, 10<<20))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "failed to read file")
+		writeError(w, http.StatusBadRequest, "读取上传文件失败")
 		return
 	}
 	relKey, err := s.imgCache.SaveBytes("posters", fmt.Sprintf("custom_%d", id), data)
@@ -414,7 +414,7 @@ func (s *Server) handleAdminUploadItemPoster(w http.ResponseWriter, r *http.Requ
 func (s *Server) handleAdminRefreshPerson(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid person id")
+		writeError(w, http.StatusBadRequest, "无效的演职员 ID")
 		return
 	}
 	updated, err := s.tasks.RefreshPerson(r.Context(), id)
@@ -430,7 +430,7 @@ func (s *Server) handleAdminRefreshPerson(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAdminPreviewTMDBImage(w http.ResponseWriter, r *http.Request) {
 	imgPath := strings.TrimSpace(r.URL.Query().Get("path"))
 	if imgPath == "" || strings.Contains(imgPath, "..") {
-		writeError(w, http.StatusBadRequest, "invalid image path")
+		writeError(w, http.StatusBadRequest, "无效的图片路径")
 		return
 	}
 	rawURL := s.tmdb.ImageURL(imgPath, "w300")
@@ -446,7 +446,7 @@ func (s *Server) handleAdminPreviewTMDBImage(w http.ResponseWriter, r *http.Requ
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		writeError(w, resp.StatusCode, "tmdb image unavailable")
+		writeError(w, resp.StatusCode, "TMDB 图片暂时无法访问")
 		return
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
@@ -479,12 +479,12 @@ func (s *Server) handleAdminCreateRole(w http.ResponseWriter, r *http.Request) {
 		LibraryIDs   []int64 `json:"library_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid role payload")
+		writeError(w, http.StatusBadRequest, "角色参数格式错误")
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
-		writeError(w, http.StatusBadRequest, "role name is required")
+		writeError(w, http.StatusBadRequest, "请填写角色名称")
 		return
 	}
 	created, err := s.store.CreateRole(r.Context(), &model.Role{
@@ -505,7 +505,7 @@ func (s *Server) handleAdminCreateRole(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminUpdateRole(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid role id")
+		writeError(w, http.StatusBadRequest, "无效的角色 ID")
 		return
 	}
 	var req struct {
@@ -516,12 +516,12 @@ func (s *Server) handleAdminUpdateRole(w http.ResponseWriter, r *http.Request) {
 		LibraryIDs   []int64 `json:"library_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid role payload")
+		writeError(w, http.StatusBadRequest, "角色参数格式错误")
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
-		writeError(w, http.StatusBadRequest, "role name is required")
+		writeError(w, http.StatusBadRequest, "请填写角色名称")
 		return
 	}
 	err = s.store.UpdateRole(r.Context(), &model.Role{
@@ -544,7 +544,7 @@ func (s *Server) handleAdminUpdateRole(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminDeleteRole(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid role id")
+		writeError(w, http.StatusBadRequest, "无效的角色 ID")
 		return
 	}
 	if err := s.store.DeleteRole(r.Context(), id); err != nil {
@@ -586,12 +586,12 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		RoleIDs  []int64        `json:"role_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user payload")
+		writeError(w, http.StatusBadRequest, "用户参数格式错误")
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
 	if req.Username == "" || len(req.Password) < 6 {
-		writeError(w, http.StatusBadRequest, "username required and password >= 6 chars")
+		writeError(w, http.StatusBadRequest, "请填写用户名，且密码长度至少为 6 位")
 		return
 	}
 	hash, err := auth.HashPassword(req.Password)
@@ -619,7 +619,7 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user id")
+		writeError(w, http.StatusBadRequest, "无效的用户 ID")
 		return
 	}
 	var req struct {
@@ -629,13 +629,13 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		HasRoles bool    `json:"has_roles"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid payload")
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
 	var pwHash string
 	if req.Password != "" {
 		if len(req.Password) < 6 {
-			writeError(w, http.StatusBadRequest, "password must be at least 6 characters")
+			writeError(w, http.StatusBadRequest, "密码长度至少为 6 位")
 			return
 		}
 		pwHash, err = auth.HashPassword(req.Password)
@@ -657,14 +657,14 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminSetUserRoles(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user id")
+		writeError(w, http.StatusBadRequest, "无效的用户 ID")
 		return
 	}
 	var req struct {
 		RoleIDs []int64 `json:"role_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid payload")
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
 	if err := s.store.SetUserRoles(r.Context(), id, req.RoleIDs); err != nil {
@@ -679,14 +679,14 @@ func (s *Server) handleAdminSetUserRoles(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleAdminSetUserPermissions(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user id")
+		writeError(w, http.StatusBadRequest, "无效的用户 ID")
 		return
 	}
 	var req struct {
 		LibraryIDs []int64 `json:"library_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid payload")
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
 	if err := s.store.SetUserLibraryPermissions(r.Context(), id, req.LibraryIDs); err != nil {
@@ -711,7 +711,7 @@ func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var req map[string]string
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid settings payload")
+		writeError(w, http.StatusBadRequest, "系统设置参数格式错误")
 		return
 	}
 
@@ -742,7 +742,7 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	}
 	if err := s.tasks.ReloadTMDBConfig(r.Context()); err != nil {
 		s.recordAudit(r, nil, "settings", "settings.update", "settings", "", "failed", err.Error())
-		writeError(w, http.StatusBadRequest, "invalid TMDB/proxy config: "+err.Error())
+		writeError(w, http.StatusBadRequest, "TMDB 或代理配置无效："+err.Error())
 		return
 	}
 	changedKeys := make([]string, 0, len(toSave))
@@ -897,12 +897,12 @@ func (s *Server) handleAdminListTasks(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminListTaskLogs(w http.ResponseWriter, r *http.Request) {
 	taskID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil || taskID <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid task id")
+		writeError(w, http.StatusBadRequest, "无效的任务 ID")
 		return
 	}
 	taskRec, err := s.store.GetScanTask(r.Context(), taskID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "task not found")
+		writeError(w, http.StatusNotFound, "任务不存在")
 		return
 	}
 	logs, total, err := s.store.ListScanTaskLogs(
@@ -933,7 +933,7 @@ func (s *Server) handleAdminListTaskLogs(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleAdminTaskEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		writeError(w, http.StatusInternalServerError, "当前环境不支持 SSE 实时流推送")
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -1029,18 +1029,18 @@ func (s *Server) handleAdminBrowseFS(w http.ResponseWriter, r *http.Request) {
 
 	absPath, err := filepath.Abs(reqPath)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid path")
+		writeError(w, http.StatusBadRequest, "无效的路径")
 		return
 	}
 	st, err := os.Stat(absPath)
 	if err != nil || !st.IsDir() {
-		writeError(w, http.StatusBadRequest, "directory not found")
+		writeError(w, http.StatusBadRequest, "目录不存在")
 		return
 	}
 
 	dirEntries, err := os.ReadDir(absPath)
 	if err != nil {
-		writeError(w, http.StatusForbidden, "cannot read directory: "+err.Error())
+		writeError(w, http.StatusForbidden, "无法读取目录："+err.Error())
 		return
 	}
 
@@ -1078,12 +1078,12 @@ func (s *Server) handleAdminBrowseFS(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminBrowseMount(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid mount id")
+		writeError(w, http.StatusBadRequest, "无效的存储挂载 ID")
 		return
 	}
 	mount, err := s.store.GetMount(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "mount not found")
+		writeError(w, http.StatusNotFound, "存储挂载点不存在")
 		return
 	}
 	drv, err := storage.NewDriver(*mount)
@@ -1100,7 +1100,7 @@ func (s *Server) handleAdminBrowseMount(w http.ResponseWriter, r *http.Request) 
 
 	items, err := drv.ListDir(r.Context(), relPath)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "cannot list mount directory: "+err.Error())
+		writeError(w, http.StatusBadRequest, "无法列出挂载目录："+err.Error())
 		return
 	}
 

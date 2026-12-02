@@ -211,7 +211,7 @@ func (m *Manager) EnqueueLibraryRescan(ctx context.Context, libraryID int64, for
 	m.mu.Lock()
 	if m.activeLibs[libraryID] {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("library %d already has an active scan task", libraryID)
+		return nil, fmt.Errorf("媒体库 #%d 正在扫描中，请勿重复提交任务", libraryID)
 	}
 	m.activeLibs[libraryID] = true
 	m.mu.Unlock()

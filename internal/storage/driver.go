@@ -45,8 +45,8 @@ func NewDriver(mount model.StorageMount) (Driver, error) {
 	case model.DriverLocal:
 		return NewLocalDriver(mount.BasePath)
 	case model.DriverWebDAV, model.DriverAlist:
-		return nil, fmt.Errorf("storage driver %q is reserved for remote mount support and not yet configured", mount.DriverType)
+		return nil, fmt.Errorf("存储驱动 %q 为远程挂载预留类型，暂未完成配置", mount.DriverType)
 	default:
-		return nil, fmt.Errorf("unknown storage driver type: %q", mount.DriverType)
+		return nil, fmt.Errorf("未知的存储驱动类型：%q", mount.DriverType)
 	}
 }
