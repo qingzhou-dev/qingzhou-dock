@@ -357,6 +357,15 @@ func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
 	if int(unwatchedRes["total"].(float64)) != 1 {
 		t.Fatalf("expected 1 unwatched item (series), got %+v", unwatchedRes)
 	}
+
+	// 15. favorite=true filter
+	_ = doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/items/"+strconv.FormatInt(series.ID, 10)+"/favorite", adminToken, map[string]bool{
+		"favorite": true,
+	}, http.StatusOK)
+	favRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items?favorite=true", adminToken, nil, http.StatusOK)
+	if int(favRes["total"].(float64)) != 1 {
+		t.Fatalf("expected 1 favorited item, got %+v", favRes)
+	}
 }
 
 func TestTrafficTrackerLifecycle(t *testing.T) {

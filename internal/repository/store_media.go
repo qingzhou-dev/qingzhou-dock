@@ -13,18 +13,19 @@ import (
 
 // ItemFilter filters top-level browse queries.
 type ItemFilter struct {
-	UserID      int64
-	LibraryIDs  []int64
-	LibraryID   int64
-	ItemTypes   []model.ItemType
-	MatchStatus string
-	WatchStatus string // "watched", "unwatched", "in_progress"
-	GenreID     int64
-	Year        int
-	Query       string
-	SortBy      string // "added", "rating", "year", "title"
-	Limit       int
-	Offset      int
+	UserID       int64
+	LibraryIDs   []int64
+	LibraryID    int64
+	ItemTypes    []model.ItemType
+	MatchStatus  string
+	WatchStatus  string // "watched", "unwatched", "in_progress"
+	FavoriteOnly bool
+	GenreID      int64
+	Year         int
+	Query        string
+	SortBy       string // "added", "rating", "year", "title"
+	Limit        int
+	Offset       int
 }
 
 // ItemDetail aggregates a media item with its children, sources, streams, genres, and credits.
@@ -263,6 +264,8 @@ func (s *Store) ListMediaItems(ctx context.Context, f ItemFilter) ([]model.Media
 			args = append(args, string(t))
 		}
 		conds = append(conds, fmt.Sprintf("m.item_type IN (%s)", strings.Join(ph, ",")))
+	} else if f.FavoriteOnly {
+		conds = append(conds, "m.item_type IN ('movie', 'series', 'episode')")
 	} else {
 		conds = append(conds, "m.item_type IN ('movie', 'series')")
 	}
@@ -278,6 +281,10 @@ func (s *Store) ListMediaItems(ctx context.Context, f ItemFilter) ([]model.Media
 	if f.GenreID > 0 {
 		conds = append(conds, "EXISTS (SELECT 1 FROM media_genres mg WHERE mg.media_item_id = m.id AND mg.genre_id = ?)")
 		args = append(args, f.GenreID)
+	}
+	if f.UserID > 0 && f.FavoriteOnly {
+		conds = append(conds, "EXISTS (SELECT 1 FROM user_media_data uf WHERE uf.user_id = ? AND uf.media_item_id = m.id AND uf.is_favorite = 1)")
+		args = append(args, f.UserID)
 	}
 	if f.UserID > 0 && f.WatchStatus != "" {
 		// Series watched state is derived from its regular episodes (or direct mark),
