@@ -74,6 +74,62 @@ const lockOptions = [
   { key: 'poster_path', label: '海报' },
 ]
 
+function itemTypeLabel(itemType: string): string {
+  switch (itemType) {
+    case 'movie':
+      return '电影'
+    case 'series':
+      return '剧集'
+    case 'season':
+      return '季'
+    case 'episode':
+      return '单集'
+    default:
+      return itemType
+  }
+}
+
+function sourceTypeLabel(sourceType: string): string {
+  switch (sourceType) {
+    case 'file':
+      return '视频文件'
+    case 'bdmv':
+      return '蓝光原盘'
+    case 'iso':
+      return 'ISO 镜像'
+    default:
+      return sourceType
+  }
+}
+
+function sourceRoleLabel(role: string): string {
+  switch (role) {
+    case 'main':
+      return '正片'
+    case 'trailer':
+      return '预告片'
+    case 'extra':
+      return '花絮'
+    case 'sample':
+      return '试看'
+    default:
+      return role
+  }
+}
+
+function streamTypeLabel(streamType: string): string {
+  switch (streamType) {
+    case 'video':
+      return '视频'
+    case 'audio':
+      return '音频'
+    case 'subtitle':
+      return '字幕'
+    default:
+      return streamType
+  }
+}
+
 async function load() {
   loading.value = true
   const offset = (page.value - 1) * pageSize.value
@@ -381,7 +437,7 @@ function creditLabel(t: string): string {
 
         <el-table-column label="类型" width="90">
           <template #default="{ row }">
-            <el-tag size="small">{{ row.item_type }}</el-tag>
+            <el-tag size="small">{{ itemTypeLabel(row.item_type) }}</el-tag>
           </template>
         </el-table-column>
 
@@ -556,16 +612,16 @@ function creditLabel(t: string): string {
                       size="small"
                       :type="st.is_external ? 'warning' : 'info'"
                     >
-                      {{ st.stream_type }}: {{ st.codec }}{{ st.language ? ` (${st.language})` : '' }}{{ st.is_external ? ' [外挂]' : '' }}
+                      {{ streamTypeLabel(st.stream_type) }}: {{ st.codec }}{{ st.language ? ` (${st.language})` : '' }}{{ st.is_external ? ' [外挂]' : '' }}
                     </el-tag>
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="类型 / 角色" width="130">
+              <el-table-column label="类型 / 角色" width="150">
                 <template #default="{ row }">
-                  <el-tag size="small">{{ row.source_type }}</el-tag>
+                  <el-tag size="small">{{ sourceTypeLabel(row.source_type) }}</el-tag>
                   <el-tag size="small" :type="row.source_role === 'main' ? 'success' : 'info'" style="margin-left: 4px;">
-                    {{ row.source_role }}
+                    {{ sourceRoleLabel(row.source_role) }}
                   </el-tag>
                 </template>
               </el-table-column>

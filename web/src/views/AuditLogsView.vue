@@ -102,12 +102,31 @@ const mtActionMap: Record<string, string> = {
   test: '连通性测试',
 }
 
+const targetTypeMap: Record<string, string> = {
+  user: '用户',
+  library: '媒体库',
+  mount: '存储挂载',
+  media_item: '媒体条目',
+  role: '角色',
+  settings: '系统设置',
+  audit_logs: '审计日志',
+  metatube_logs: 'MetaTube 日志',
+  tmdb: 'TMDB',
+  metatube: 'MetaTube',
+  person: '演职员',
+  source: '媒体文件',
+}
+
 function formatCategory(cat: string): string {
   return categoryLabelMap[cat] || cat
 }
 
 function formatAction(action: string): string {
   return actionLabelMap[action] || action
+}
+
+function formatTargetType(t: string): string {
+  return targetTypeMap[t] || t
 }
 
 function formatTime(iso: string): string {
@@ -309,7 +328,7 @@ onMounted(() => {
             <el-table-column label="目标对象" width="140">
               <template #default="{ row }">
                 <span v-if="row.target_type || row.target_id" class="muted">
-                  {{ row.target_type }}<template v-if="row.target_id">#{{ row.target_id }}</template>
+                  {{ formatTargetType(row.target_type) }}<template v-if="row.target_id"> #{{ row.target_id }}</template>
                 </span>
                 <span v-else class="muted">-</span>
               </template>

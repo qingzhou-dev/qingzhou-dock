@@ -29,6 +29,19 @@ const scanPresets = [
 
 const scanPreset = ref('0 */6 * * *')
 
+function driverTypeLabel(driverType: string): string {
+  switch (driverType) {
+    case 'local':
+      return '本地目录'
+    case 'webdav':
+      return 'WebDAV'
+    case 'alist':
+      return 'Alist'
+    default:
+      return driverType
+  }
+}
+
 const newLib = ref({
   name: '',
   media_type: 'movie' as 'movie' | 'tv' | 'anime',
@@ -285,7 +298,7 @@ async function removeLibrary(id: number) {
         <el-table-column prop="name" label="名称" min-width="140" />
         <el-table-column label="驱动类型" width="120">
           <template #default="{ row }">
-            <el-tag size="small" type="primary">{{ row.driver_type }}</el-tag>
+            <el-tag size="small" type="primary">{{ driverTypeLabel(row.driver_type) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="基础路径" min-width="220">

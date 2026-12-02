@@ -160,6 +160,21 @@ function statusTagType(status: string): 'success' | 'warning' | 'danger' | 'info
   return 'info'
 }
 
+function taskStatusLabel(status: string): string {
+  switch (status) {
+    case 'pending':
+      return '排队中'
+    case 'running':
+      return '扫描中'
+    case 'completed':
+      return '已完成'
+    case 'failed':
+      return '失败'
+    default:
+      return status
+  }
+}
+
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
@@ -603,7 +618,7 @@ onUnmounted(() => {
         </el-table-column>
         <el-table-column label="状态" width="120">
           <template #default="{ row }">
-            <el-tag :type="statusTagType(row.status)" size="small" effect="dark">{{ row.status }}</el-tag>
+            <el-tag :type="statusTagType(row.status)" size="small" effect="dark">{{ taskStatusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="扫描进度" min-width="240">
@@ -646,7 +661,7 @@ onUnmounted(() => {
         <div class="sub-box" style="margin-bottom: 0; padding: 14px;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
             <div style="display: flex; align-items: center; gap: 8px;">
-              <el-tag :type="statusTagType(selectedTask.status)" effect="dark">{{ selectedTask.status }}</el-tag>
+              <el-tag :type="statusTagType(selectedTask.status)" effect="dark">{{ taskStatusLabel(selectedTask.status) }}</el-tag>
               <span style="font-weight: 600;">
                 {{ selectedTask.task_type === 'rescrape_library' ? '强制重新刮削' : '增量扫库' }} · 媒体库 {{ selectedTask.library_id }}
               </span>
