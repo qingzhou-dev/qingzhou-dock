@@ -13,10 +13,12 @@ import (
 
 // ItemFilter filters top-level browse queries.
 type ItemFilter struct {
+	UserID      int64
 	LibraryIDs  []int64
 	LibraryID   int64
 	ItemTypes   []model.ItemType
 	MatchStatus string
+	WatchStatus string // "watched", "unwatched", "in_progress"
 	GenreID     int64
 	Year        int
 	Query       string
@@ -276,6 +278,53 @@ func (s *Store) ListMediaItems(ctx context.Context, f ItemFilter) ([]model.Media
 	if f.GenreID > 0 {
 		conds = append(conds, "EXISTS (SELECT 1 FROM media_genres mg WHERE mg.media_item_id = m.id AND mg.genre_id = ?)")
 		args = append(args, f.GenreID)
+	}
+	if f.UserID > 0 && f.WatchStatus != "" {
+		// Series watched state is derived from its regular episodes (or direct mark),
+		// while movies/episodes use direct user_media_data.
+		seriesAllWatchedExpr := `(
+			m.item_type = 'series'
+			AND EXISTS (
+				SELECT 1 FROM media_items s
+				JOIN media_items ep ON ep.parent_id = s.id AND ep.item_type = 'episode' AND ep.season_number > 0
+				WHERE s.item_type = 'season' AND s.parent_id = m.id
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM media_items s
+				JOIN media_items ep ON ep.parent_id = s.id AND ep.item_type = 'episode' AND ep.season_number > 0
+				LEFT JOIN user_media_data eu ON eu.media_item_id = ep.id AND eu.user_id = ?
+				WHERE s.item_type = 'season' AND s.parent_id = m.id AND COALESCE(eu.is_watched, 0) = 0
+			)
+		)`
+		directWatchedExpr := `EXISTS (SELECT 1 FROM user_media_data u WHERE u.user_id = ? AND u.media_item_id = m.id AND u.is_watched = 1)`
+		watchedCond := `(` + directWatchedExpr + ` OR ` + seriesAllWatchedExpr + `)`
+
+		switch f.WatchStatus {
+		case "watched":
+			conds = append(conds, watchedCond)
+			args = append(args, f.UserID, f.UserID)
+		case "unwatched":
+			conds = append(conds, `NOT `+watchedCond)
+			args = append(args, f.UserID, f.UserID)
+		case "in_progress":
+			inProgressCond := `(
+				NOT ` + watchedCond + `
+				AND (
+					EXISTS (SELECT 1 FROM user_media_data u WHERE u.user_id = ? AND u.media_item_id = m.id AND u.is_watched = 0 AND u.position_sec > 0)
+					OR (
+						m.item_type = 'series'
+						AND EXISTS (
+							SELECT 1 FROM media_items s
+							JOIN media_items ep ON ep.parent_id = s.id AND ep.item_type = 'episode' AND ep.season_number > 0
+							JOIN user_media_data eu ON eu.media_item_id = ep.id AND eu.user_id = ?
+							WHERE s.item_type = 'season' AND s.parent_id = m.id AND (eu.is_watched = 1 OR eu.position_sec > 0)
+						)
+					)
+				)
+			)`
+			conds = append(conds, inProgressCond)
+			args = append(args, f.UserID, f.UserID, f.UserID, f.UserID)
+		}
 	}
 
 	joinFTS := ""

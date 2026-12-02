@@ -336,6 +336,27 @@ func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
 	if !foundActiveStream {
 		t.Fatalf("expected active stream for mv.ID=%d with bytes_sent>=16 and position_sec=300, got %+v", mv.ID, activeRaw)
 	}
+
+	// 14. watch_status filter (watched, unwatched, in_progress)
+	inProgressRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items?watch_status=in_progress", adminToken, nil, http.StatusOK)
+	if int(inProgressRes["total"].(float64)) != 2 {
+		t.Fatalf("expected 2 in_progress items (mv + series), got %+v", inProgressRes)
+	}
+	watchedRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items?watch_status=watched", adminToken, nil, http.StatusOK)
+	if int(watchedRes["total"].(float64)) != 0 {
+		t.Fatalf("expected 0 watched items initially, got %+v", watchedRes)
+	}
+	_ = doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/items/"+strconv.FormatInt(mv.ID, 10)+"/watched", adminToken, map[string]bool{
+		"watched": true,
+	}, http.StatusOK)
+	watchedRes2 := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items?watch_status=watched", adminToken, nil, http.StatusOK)
+	if int(watchedRes2["total"].(float64)) != 1 {
+		t.Fatalf("expected 1 watched item after marking mv watched, got %+v", watchedRes2)
+	}
+	unwatchedRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items?watch_status=unwatched", adminToken, nil, http.StatusOK)
+	if int(unwatchedRes["total"].(float64)) != 1 {
+		t.Fatalf("expected 1 unwatched item (series), got %+v", unwatchedRes)
+	}
 }
 
 func TestTrafficTrackerLifecycle(t *testing.T) {

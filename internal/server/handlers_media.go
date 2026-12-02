@@ -115,10 +115,12 @@ func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items, total, err := s.store.ListMediaItems(r.Context(), repository.ItemFilter{
+		UserID:      u.ID,
 		LibraryIDs:  allowedIDs,
 		LibraryID:   reqLibID,
 		ItemTypes:   itemTypes,
 		MatchStatus: r.URL.Query().Get("match_status"),
+		WatchStatus: strings.TrimSpace(r.URL.Query().Get("watch_status")),
 		GenreID:     parseInt64Query(r, "genre_id", 0),
 		Year:        parseIntQuery(r, "year", 0),
 		Query:       r.URL.Query().Get("q"),

@@ -116,6 +116,7 @@
   - `library_id`：指定媒体库 ID（无权限返回 `403`）
   - `type`：条目类型，逗号分隔，默认 `movie,series`（可选 `movie`、`series`、`season`、`episode`）
   - `match_status`：`matched` / `manual` / `local` / `unmatched`
+  - `watch_status`：`watched`（已看）/ `unwatched`（未看）/ `in_progress`（观看中）
   - `genre_id`：流派 ID
   - `year`：发行年份
   - `q`：搜索关键词（走 SQLite FTS5 全文检索标题、原标题、简介）
