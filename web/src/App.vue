@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import { DataBoard, FolderOpened, Search, User, Setting, VideoPlay, SwitchButton, Document } from '@element-plus/icons-vue'
+import { DataBoard, FolderOpened, Search, User, Setting, SwitchButton, Document } from '@element-plus/icons-vue'
 import { setToken } from './api/client'
 
 const route = useRoute()
@@ -22,7 +22,7 @@ function logout() {
       <el-aside width="236px" class="app-aside">
         <div class="brand-box">
           <div class="brand-logo">
-            <el-icon :size="18"><VideoPlay /></el-icon>
+            <img src="/logo.png" alt="QingZhou Dock" class="brand-logo-img" />
           </div>
           <div>
             <div style="font-weight: 700; font-size: 15px;">QingZhou Dock</div>

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { VideoPlay } from '@element-plus/icons-vue'
 import { api, setToken } from '../api/client'
 
 const router = useRouter()
@@ -41,8 +40,8 @@ async function submit() {
   <div style="min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;">
     <el-card style="width: 400px; border-radius: 16px;">
       <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 20px;">
-        <div class="brand-logo" style="width: 42px; height: 42px;">
-          <el-icon :size="20"><VideoPlay /></el-icon>
+        <div class="brand-logo" style="width: 46px; height: 46px; border-radius: 12px;">
+          <img src="/logo.png" alt="QingZhou Dock" class="brand-logo-img" />
         </div>
         <div>
           <h2 style="margin: 0; font-size: 18px;">QingZhou Dock</h2>
