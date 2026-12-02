@@ -35,11 +35,12 @@ COPY --from=go-builder /out/qingzhou-dock /usr/local/bin/qingzhou-dock
 
 ENV QINGZHOU_HOST=0.0.0.0 \
     QINGZHOU_PORT=8090 \
+    QINGZHOU_DISCOVERY_PORT=8091 \
     QINGZHOU_DATA_DIR=/data \
     TZ=Asia/Shanghai
 
 VOLUME ["/data"]
-EXPOSE 8090
+EXPOSE 8090 8091/udp
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD wget -qO- "http://127.0.0.1:${QINGZHOU_PORT}/api/v1/health" >/dev/null || exit 1

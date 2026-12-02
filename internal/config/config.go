@@ -14,21 +14,32 @@ import (
 // Config holds bootstrap runtime configuration for the server.
 // Dynamic platform settings (TMDB key, proxy, scan cron, etc.) are stored in SQLite system_settings.
 type Config struct {
-	Host        string
-	Port        int
-	DataDir     string
-	DBPath      string
-	ImagesDir   string
-	FFprobePath string
-	FFmpegPath  string
-	JWTSecret   string
-	LogLevel    string
+	Host          string
+	Port          int
+	DiscoveryPort int
+	DataDir       string
+	DBPath        string
+	ImagesDir     string
+	FFprobePath   string
+	FFmpegPath    string
+	JWTSecret     string
+	LogLevel      string
 }
 
 // Load reads configuration from environment variables with sensible defaults.
 func Load() (*Config, error) {
 	host := getEnv("QINGZHOU_HOST", "0.0.0.0")
 	port := getEnvInt("QINGZHOU_PORT", 8090)
+	discoveryPort := 8091
+	if raw := strings.TrimSpace(os.Getenv("QINGZHOU_DISCOVERY_PORT")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			if n <= 0 {
+				discoveryPort = -1
+			} else {
+				discoveryPort = n
+			}
+		}
+	}
 	dataDir := getEnv("QINGZHOU_DATA_DIR", "./data")
 	absDataDir, err := filepath.Abs(dataDir)
 	if err != nil {
@@ -54,15 +65,16 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		Host:        host,
-		Port:        port,
-		DataDir:     absDataDir,
-		DBPath:      dbPath,
-		ImagesDir:   imagesDir,
-		FFprobePath: ffprobePath,
-		FFmpegPath:  ffmpegPath,
-		JWTSecret:   jwtSecret,
-		LogLevel:    logLevel,
+		Host:          host,
+		Port:          port,
+		DiscoveryPort: discoveryPort,
+		DataDir:       absDataDir,
+		DBPath:        dbPath,
+		ImagesDir:     imagesDir,
+		FFprobePath:   ffprobePath,
+		FFmpegPath:    ffmpegPath,
+		JWTSecret:     jwtSecret,
+		LogLevel:      logLevel,
 	}, nil
 }
 

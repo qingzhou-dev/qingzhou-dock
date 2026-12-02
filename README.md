@@ -40,9 +40,28 @@ docker compose logs -f
 
 启动后访问 `http://<服务器IP>:8090` 完成首次管理员初始化；添加「本地存储挂载」时，路径填写容器内挂载路径（例如 `/media`）。
 
-### 2. 使用 `docker run`
+### 2. 局域网自动发现与 Docker 网络模式说明
+
+服务端默认在 **`8091/udp`** 监听局域网广播发现探测（`QINGZHOU_DISCOVERY_PORT=8091`），配合 `qingzhou-deck` 客户端登录页可免输 IP 自动发现服务：
+
+- **`host` 模式（`docker-compose.yml` 默认配置，推荐 Linux / NAS）**：容器直接共享宿主机网络，开箱支持局域网 UDP 广播发现。
+- **`macvlan` 模式（不希望使用 `host` 时可选）**：为容器分配局域网独立 IP，容器处于同一二层网络内，无需 `host` 模式也可正常收到 UDP 广播。
+- **默认 `bridge` 网桥模式（`-p 8090:8090`）**：**无法接收**客户端发来的二层 UDP 广播包（即便额外映射 `-p 8091:8091/udp`，Docker DNAT 也只转发发往宿主机单播 IP 的流量，不会转发 `255.255.255.255`/网段广播）。使用 `bridge` 模式或跨网段公网访问时，在客户端登录页手动输入 `http://<服务器IP>:8090` 即可，其它功能均完全一致。
+
+### 3. 使用 `docker run`
 
 ```bash
+# 方式 A：Linux / NAS 推荐使用 host 网络（支持 UDP 局域网自动发现）
+docker run -d \
+  --name qingzhou-dock \
+  --restart unless-stopped \
+  --network host \
+  -e TZ=Asia/Shanghai \
+  -v $(pwd)/data:/data \
+  -v /path/to/your/media:/media:ro \
+  qingzhoudev/qingzhou-dock:latest
+
+# 方式 B：bridge 端口映射模式（不支持 UDP 自动发现，客户端需手动填写服务器地址）
 docker run -d \
   --name qingzhou-dock \
   --restart unless-stopped \
@@ -53,7 +72,7 @@ docker run -d \
   qingzhoudev/qingzhou-dock:latest
 ```
 
-### 3. 本地构建镜像
+### 4. 本地构建镜像
 
 ```bash
 docker build -t qingzhou-dock:latest .
@@ -83,7 +102,8 @@ go test -count=1 ./...
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `QINGZHOU_HOST` | `0.0.0.0` | 监听地址 |
-| `QINGZHOU_PORT` | `8090` | 监听端口 |
+| `QINGZHOU_PORT` | `8090` | HTTP 监听端口 |
+| `QINGZHOU_DISCOVERY_PORT` | `8091` | 局域网 UDP 广播自动发现端口（设为 `0` 可关闭；Docker `bridge` 模式下无法接收广播） |
 | `QINGZHOU_DATA_DIR` | `./data` | 数据根目录（容器内默认为 `/data`） |
 | `QINGZHOU_DB_PATH` | `<DATA_DIR>/qingzhou.db` | SQLite 数据库文件路径 |
 | `QINGZHOU_IMAGES_DIR` | `<DATA_DIR>/images` | 本地封面、剧照与截帧缓存目录 |

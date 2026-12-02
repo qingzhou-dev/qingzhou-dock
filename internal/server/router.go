@@ -75,7 +75,10 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(s.traffic.Middleware)
 
 	r.Get("/api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":  "ok",
+			"service": "qingzhou-dock",
+		})
 	})
 
 	// Auth bootstrap & login

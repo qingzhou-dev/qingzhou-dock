@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/qingzhou-dev/qingzhou-dock/internal/config"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/discovery"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/probe"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/repository"
@@ -67,6 +68,16 @@ func main() {
 
 	srv := server.New(store, taskMgr, tmdbClient, imgCache, cfg.JWTSecret, cfg.DataDir)
 	srv.SetMetaTube(mtClient)
+	if cfg.DiscoveryPort > 0 {
+		if dAddr, dErr := discovery.StartUDPResponder(ctx, cfg.DiscoveryPort, cfg.Port, func(c context.Context) bool {
+			n, err := store.CountUsers(c)
+			return err == nil && n == 0
+		}); dErr != nil {
+			log.Printf("warning: udp lan discovery failed to start on port %d: %v", cfg.DiscoveryPort, dErr)
+		} else if dAddr != nil {
+			log.Printf("udp lan discovery listening on %s", dAddr.String())
+		}
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Address(),
 		Handler:           srv.Handler(),

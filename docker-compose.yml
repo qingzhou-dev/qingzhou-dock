@@ -4,12 +4,18 @@ services:
     image: qingzhoudev/qingzhou-dock:latest
     container_name: qingzhou-dock
     restart: unless-stopped
-    ports:
-      - "8090:8090"
+    # Linux / NAS 环境推荐使用 host 网络模式，可直接响应客户端 UDP 8091 局域网广播发现。
+    # 若使用默认 bridge 网桥（或 macOS/Windows Docker Desktop 未开启 Host Networking），
+    # 请注释下面这行 network_mode，并取消下方 ports 的注释（注意 bridge 模式下无法接收 UDP 广播，客户端手动填 IP:8090 即可）。
+    network_mode: host
+    # ports:
+    #   - "8090:8090"
     environment:
       TZ: Asia/Shanghai
       QINGZHOU_HOST: 0.0.0.0
       QINGZHOU_PORT: 8090
+      # 局域网 UDP 自动发现端口（设为 0 可关闭）
+      QINGZHOU_DISCOVERY_PORT: 8091
       QINGZHOU_DATA_DIR: /data
       # 可选：自定义 JWT 密钥（至少 32 位）；留空则在 /data/.jwt_secret 自动生成并持久化
       # QINGZHOU_JWT_SECRET: change-me-to-a-random-32-char-secret
