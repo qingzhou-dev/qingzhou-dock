@@ -6,7 +6,7 @@
 - **交付形态**：**Vue 3（Admin UI）+ Go（Backend）通过 `embed.FS` 编译打包为单个可执行二进制文件**。
 - **技术选型**：
   - **后端语言**：Go
-  - **数据库**：SQLite（推荐纯 Go 驱动 `modernc.org/sqlite`，零 CGO 依赖便于交叉编译单二进制；开启 WAL 模式 + FTS5 全文检索）
+  - **数据库**：SQLite（纯 Go 驱动 `github.com/glebarez/go-sqlite`，零 CGO 依赖便于交叉编译单二进制；开启 WAL 模式 + FTS5 全文检索）
   - **媒体探测**：`ffprobe`（JSON 输出解析视频/音频/内封字幕流、HDR/Dolby Vision、时长、码率）
   - **文件名解析**：`github.com/itsrenoria/ptt-go`（电影/剧集） + `github.com/nssteinbrenner/anitogo`（动漫/番剧）
   - **文件监听**：`github.com/fsnotify/fsnotify`（本地挂载实时增量触发）
@@ -31,11 +31,10 @@ qingzhou-dock/
 │   ├── probe/                    # ffprobe 封装与流信息标准化
 │   ├── parser/                   # 统一解析接口 (ptt-go + anitogo + {tmdb-id} 强绑定)
 │   ├── scraper/                  # TMDB 客户端（代理支持、限流、zh-CN -> en-US 回退）
-│   ├── image/                    # 海报/背景图/头像本地缓存、去重与 WebP 缩略图生成
+│   ├── image/                    # 海报/背景图/头像本地缓存、去重与 JPEG 缩略图生成
 │   ├── repository/               # SQLite 连接池、Schema 迁移、FTS5 检索、各实体 DAO
-│   ├── service/                  # Auth、User、Library、Media、Playback/NextUp、Setting
 │   ├── task/                     # 持久化异步任务队列、Worker Pool、Cron 定时任务、SSE 进度
-│   └── server/                   # HTTP Router、Range/302 流分发、BDMV 树、PlaybackToken 中间件
+│   └── server/                   # HTTP Router、Range/302 流分发、BDMV 树、PlaybackToken 中间件、Auth/RBAC/审计
 └── web/                          # Vue 3 管理后台源码
     ├── package.json
     └── src/
@@ -49,7 +48,7 @@ qingzhou-dock/
 - **源媒体目录严格只读**：不在视频目录写入 `.nfo`、海报图片或任何临时文件。
 - **独立数据目录（`data_dir`）**：
   - `data_dir/qingzhou.db`：SQLite 主库及 WAL 文件
-  - `data_dir/images/`：按实体与尺寸缓存的本地图片（`posters/`、`backdrops/`、`persons/`、`collections/`，同时保存原图与轻量 WebP 缩略图）
+  - `data_dir/images/`：按实体与尺寸缓存的本地图片（`posters/`、`backdrops/`、`persons/`、`collections/`，同时保存原图与轻量 JPEG 缩略图）
   - `data_dir/logs/`：运行日志
 
 ### 3.2 存储抽象层（面向未来挂载与 HTTP 302）

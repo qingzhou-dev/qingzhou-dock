@@ -14,7 +14,7 @@ import (
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	count, err := s.store.CountUsers(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{
@@ -25,7 +25,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	count, err := s.store.CountUsers(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if count > 0 {
@@ -47,17 +47,17 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	user, err := s.store.CreateUser(r.Context(), req.Username, hash, model.RoleAdmin)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	token, err := auth.SignJWT(s.jwtSecret, user, 7*24*time.Hour)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	s.recordAudit(r, user, "auth", "auth.setup", "user", user.ID, "success", "初始化系统管理员")
@@ -108,7 +108,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	s.loginGuard.recordSuccess(ip)
 	token, err := auth.SignJWT(s.jwtSecret, user, 7*24*time.Hour)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	s.recordAudit(r, user, "auth", "auth.login", "user", user.ID, "success", "登录成功")
@@ -122,7 +122,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	libIDs, err := s.store.GetUserLibraryIDs(r.Context(), u)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	isAdmin, _ := s.store.IsUserAdmin(r.Context(), u.ID)

@@ -16,9 +16,11 @@ func OpenSQLite(dbPath string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
 	}
 
-	// SQLite handles concurrent readers well under WAL with a single serialized writer pool.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
+	// SQLite WAL mode supports concurrent readers with a single serialized writer.
+	// MaxOpenConns(2) allows one connection for writes and one for reads,
+	// reducing read-blocking during write operations.
+	db.SetMaxOpenConns(2)
+	db.SetMaxIdleConns(2)
 
 	pragmas := []string{
 		"PRAGMA journal_mode = WAL;",
@@ -67,11 +69,15 @@ func ensureMediaItemsLocalStatus(ctx context.Context, db *sql.DB) error {
 	}
 	defer func() { _, _ = db.ExecContext(ctx, `PRAGMA foreign_keys = ON;`) }()
 
+	// Use rename-based migration: rename old table to _old, create new table,
+	// copy data, rename new to media_items, then drop _old.
+	// This ensures a valid media_items table always exists even if the process crashes mid-migration.
 	upgradeSQL := `
 	BEGIN TRANSACTION;
 	DROP TRIGGER IF EXISTS media_items_ai;
 	DROP TRIGGER IF EXISTS media_items_ad;
 	DROP TRIGGER IF EXISTS media_items_au;
+	ALTER TABLE media_items RENAME TO media_items_old;
 	CREATE TABLE media_items_new (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
@@ -97,8 +103,8 @@ func ensureMediaItemsLocalStatus(ctx context.Context, db *sql.DB) error {
 		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 	);
-	INSERT INTO media_items_new SELECT * FROM media_items;
-	DROP TABLE media_items;
+	INSERT INTO media_items_new SELECT * FROM media_items_old;
+	DROP TABLE media_items_old;
 	ALTER TABLE media_items_new RENAME TO media_items;
 	CREATE INDEX IF NOT EXISTS idx_media_items_library_type ON media_items(library_id, item_type);
 	CREATE INDEX IF NOT EXISTS idx_media_items_parent ON media_items(parent_id, season_number, episode_number);

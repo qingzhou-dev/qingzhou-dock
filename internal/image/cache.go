@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"golang.org/x/image/draw"
 )
@@ -28,6 +29,9 @@ const (
 // Cache downloads remote images locally and generates pure-Go JPEG thumbnails.
 type Cache struct {
 	BaseDir string
+
+	downloadMu sync.Mutex
+	downloadSem chan struct{}
 }
 
 // NewCache initializes an image cache rooted at baseDir.
@@ -35,7 +39,10 @@ func NewCache(baseDir string) (*Cache, error) {
 	if err := os.MkdirAll(baseDir, 0o755); err != nil {
 		return nil, err
 	}
-	return &Cache{BaseDir: baseDir}, nil
+	return &Cache{
+		BaseDir:     baseDir,
+		downloadSem: make(chan struct{}, 5), // limit concurrent downloads to 5
+	}, nil
 }
 
 // EnsureDownloaded downloads rawURL into `<category>/<key>.orig.jpg` (if not already present)
@@ -49,6 +56,14 @@ func (c *Cache) EnsureDownloaded(ctx context.Context, client *http.Client, categ
 	origPath := c.FilePath(relKey, SizeOrig)
 	if _, err := os.Stat(origPath); err == nil {
 		return relKey, nil
+	}
+
+	// Acquire download slot (max 5 concurrent downloads).
+	select {
+	case c.downloadSem <- struct{}{}:
+		defer func() { <-c.downloadSem }()
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
 
 	if err := os.MkdirAll(filepath.Dir(origPath), 0o755); err != nil {

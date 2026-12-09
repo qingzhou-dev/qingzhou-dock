@@ -204,7 +204,7 @@ func (s *Server) serveDriverFile(w http.ResponseWriter, r *http.Request, mountID
 	}
 	drv, err := storage.NewDriver(*mount)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 

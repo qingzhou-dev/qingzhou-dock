@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -189,6 +190,7 @@ func (s *Server) buildRouter() chi.Router {
 
 			r.Get("/api/v1/admin/audit-logs", s.handleAdminListAuditLogs)
 			r.Delete("/api/v1/admin/audit-logs", s.handleAdminPurgeAuditLogs)
+			r.Post("/api/v1/admin/backup", s.handleAdminBackupDB)
 		})
 	})
 
@@ -301,6 +303,13 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// writeInternalError logs the detailed error and returns a generic message to the client,
+// preventing internal details (SQL errors, file paths, etc.) from leaking in API responses.
+func writeInternalError(w http.ResponseWriter, err error) {
+	log.Printf("internal error: %v", err)
+	writeError(w, http.StatusInternalServerError, "服务器内部错误")
 }
 
 func decodeJSON(r *http.Request, dst any) error {

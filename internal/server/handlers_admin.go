@@ -27,7 +27,7 @@ import (
 func (s *Server) handleAdminListMounts(w http.ResponseWriter, r *http.Request) {
 	mounts, err := s.store.ListMounts(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if mounts == nil {
@@ -98,7 +98,7 @@ func (s *Server) handleAdminDeleteMount(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminListLibraries(w http.ResponseWriter, r *http.Request) {
 	libs, err := s.store.ListLibraries(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if libs == nil {
@@ -119,6 +119,7 @@ func (s *Server) handleAdminCreateLibrary(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.tasks.ReloadCron()
+	s.tasks.SyncWatcher()
 	s.recordAudit(r, nil, "library", "library.create", "library", created.ID, "success", fmt.Sprintf("name=%s, media_type=%s", created.Name, created.MediaType))
 	writeJSON(w, http.StatusCreated, created)
 }
@@ -140,6 +141,7 @@ func (s *Server) handleAdminUpdateLibrary(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.tasks.ReloadCron()
+	s.tasks.SyncWatcher()
 	updated, _ := s.store.GetLibrary(r.Context(), id)
 	s.recordAudit(r, nil, "library", "library.update", "library", id, "success", fmt.Sprintf("name=%s, media_type=%s", req.Name, req.MediaType))
 	writeJSON(w, http.StatusOK, updated)
@@ -156,6 +158,7 @@ func (s *Server) handleAdminDeleteLibrary(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.tasks.ReloadCron()
+	s.tasks.SyncWatcher()
 	s.recordAudit(r, nil, "library", "library.delete", "library", id, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
@@ -190,7 +193,7 @@ func (s *Server) handleAdminScanLibrary(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminListUnmatched(w http.ResponseWriter, r *http.Request) {
 	libs, err := s.store.ListLibraries(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	var allLibIDs []int64
@@ -204,7 +207,7 @@ func (s *Server) handleAdminListUnmatched(w http.ResponseWriter, r *http.Request
 		Offset:      parseIntQuery(r, "offset", 0),
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if items == nil {
@@ -348,7 +351,7 @@ func (s *Server) handleAdminUpdateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.UpdateMediaItemManual(r.Context(), id, req.Title, req.OriginalTitle, req.Overview, req.ReleaseDate, req.Year, req.LockedFields); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	item, _ := s.store.GetMediaItem(r.Context(), id)
@@ -364,7 +367,7 @@ func (s *Server) handleAdminMarkItemLocal(w http.ResponseWriter, r *http.Request
 	}
 	updated, err := s.tasks.MarkItemLocal(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	s.recordAudit(r, nil, "media", "media.mark_local", "media_item", id, "success", fmt.Sprintf("title=%s", updated.Title))
@@ -399,11 +402,11 @@ func (s *Server) handleAdminUploadItemPoster(w http.ResponseWriter, r *http.Requ
 	}
 	relKey, err := s.imgCache.SaveBytes("posters", fmt.Sprintf("custom_%d", id), data)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if err := s.store.SetMediaItemPoster(r.Context(), id, relKey, true); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	updated, _ := s.store.GetMediaItem(r.Context(), id)
@@ -461,7 +464,7 @@ func (s *Server) handleAdminPreviewTMDBImage(w http.ResponseWriter, r *http.Requ
 func (s *Server) handleAdminListRoles(w http.ResponseWriter, r *http.Request) {
 	roles, err := s.store.ListRoles(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if roles == nil {
@@ -558,7 +561,7 @@ func (s *Server) handleAdminDeleteRole(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.store.ListUsers(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	type userWithPerms struct {
@@ -596,7 +599,7 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	var u *model.User
@@ -640,13 +643,13 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		pwHash, err = auth.HashPassword(req.Password)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeInternalError(w, err)
 			return
 		}
 	}
 	updateRoles := req.HasRoles || req.RoleIDs != nil
 	if err := s.store.UpdateUserAccount(r.Context(), id, req.IsActive, pwHash, req.RoleIDs, updateRoles); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	u, _ := s.store.GetUserByID(r.Context(), id)
@@ -668,7 +671,7 @@ func (s *Server) handleAdminSetUserRoles(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.store.SetUserRoles(r.Context(), id, req.RoleIDs); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	u, _ := s.store.GetUserByID(r.Context(), id)
@@ -690,7 +693,7 @@ func (s *Server) handleAdminSetUserPermissions(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if err := s.store.SetUserLibraryPermissions(r.Context(), id, req.LibraryIDs); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	s.recordAudit(r, nil, "rbac", "user.set_permissions", "user", id, "success", fmt.Sprintf("library_ids=%v", req.LibraryIDs))
@@ -702,7 +705,7 @@ func (s *Server) handleAdminSetUserPermissions(w http.ResponseWriter, r *http.Re
 func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) {
 	settings, err := s.store.GetAllSettings(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, sanitizeSettingsForResponse(settings))
@@ -736,7 +739,7 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 
 	if len(toSave) > 0 {
 		if err := s.store.SetSettings(r.Context(), toSave); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeInternalError(w, err)
 			return
 		}
 	}
@@ -753,7 +756,7 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	s.recordAudit(r, nil, "settings", "settings.update", "settings", "", "success", "keys="+strings.Join(changedKeys, ","))
 	fresh, err := s.store.GetAllSettings(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, sanitizeSettingsForResponse(fresh))
@@ -885,7 +888,7 @@ func (s *Server) handleAdminClearMetaTubeLogs(w http.ResponseWriter, r *http.Req
 func (s *Server) handleAdminListTasks(w http.ResponseWriter, r *http.Request) {
 	tasks, err := s.store.ListScanTasks(r.Context(), parseIntQuery(r, "limit", 50))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if tasks == nil {
@@ -915,7 +918,7 @@ func (s *Server) handleAdminListTaskLogs(w http.ResponseWriter, r *http.Request)
 		parseIntQuery(r, "offset", 0),
 	)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	summary, _ := s.store.SummarizeScanTaskLogs(r.Context(), taskID)
@@ -984,7 +987,7 @@ func (s *Server) handleAdminSystemStats(w http.ResponseWriter, r *http.Request) 
 	sysStats := s.sysCollector.Collect(r.Context(), paths)
 	mediaStats, err := s.store.GetMediaOverviewStats(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	trafficSnap, activeStreams := s.traffic.Snapshot()

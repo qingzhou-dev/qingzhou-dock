@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
@@ -616,4 +617,10 @@ func (s *Store) scanUser(row *sql.Row) (*model.User, error) {
 	u.Role = model.UserRole(role)
 	u.IsActive = active == 1
 	return &u, nil
+}
+
+// BackupDB creates a consistent snapshot of the SQLite database using VACUUM INTO.
+func (s *Store) BackupDB(ctx context.Context, backupPath string) error {
+	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`VACUUM INTO '%s'`, backupPath))
+	return err
 }

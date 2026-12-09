@@ -142,6 +142,12 @@ func normalizeLoginIP(r *http.Request) string {
 		raw = host
 	}
 	if parsed := net.ParseIP(raw); parsed != nil {
+		// For IPv6, use the /64 prefix as the key so all addresses from the same
+		// subnet share the same rate limit (prevents IPv4/IPv6 bypass).
+		if parsed.To4() == nil && parsed.To16() != nil {
+			prefix := parsed.Mask(net.CIDRMask(64, 128)).String()
+			return prefix + "/64"
+		}
 		return parsed.String()
 	}
 	// If upstream proxy header wasn't a valid IP literal, fall back to RemoteAddr.
@@ -150,6 +156,10 @@ func normalizeLoginIP(r *http.Request) string {
 		addr = host
 	}
 	if parsed := net.ParseIP(addr); parsed != nil {
+		if parsed.To4() == nil && parsed.To16() != nil {
+			prefix := parsed.Mask(net.CIDRMask(64, 128)).String()
+			return prefix + "/64"
+		}
 		return parsed.String()
 	}
 	if addr != "" {

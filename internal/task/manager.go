@@ -49,6 +49,7 @@ type Manager struct {
 	prober         probe.Prober
 	frameExtractor probe.FrameExtractor
 	cronRunner     *cron.Cron
+	watcher        *scanner.Watcher
 
 	queue      chan int64
 	mu         sync.Mutex
@@ -85,7 +86,9 @@ func (m *Manager) SetMetaTube(mt MetaTubeScraper) {
 // Start recovers interrupted tasks, starts worker goroutines, and loads library cron schedules.
 func (m *Manager) Start(ctx context.Context) {
 	m.ctx, m.cancel = context.WithCancel(ctx)
-	_ = m.store.RecoverStuckTasks(m.ctx)
+	if err := m.store.RecoverStuckTasks(m.ctx); err != nil {
+		log.Printf("warning: failed to recover stuck tasks: %v", err)
+	}
 	_ = m.ReloadTMDBConfig(m.ctx)
 
 	m.wg.Add(1)
@@ -179,13 +182,16 @@ func (m *Manager) ReloadTMDBConfig(ctx context.Context) error {
 }
 
 // ReloadCron refreshes cron schedules from all configured libraries.
+// On failure to read libraries, existing schedules are preserved.
 func (m *Manager) ReloadCron() {
-	for _, entry := range m.cronRunner.Entries() {
-		m.cronRunner.Remove(entry.ID)
-	}
 	libs, err := m.store.ListLibraries(context.Background())
 	if err != nil {
+		log.Printf("warning: cron reload failed, keeping existing schedules: %v", err)
 		return
+	}
+	// Only clear old entries after successfully reading the library list.
+	for _, entry := range m.cronRunner.Entries() {
+		m.cronRunner.Remove(entry.ID)
 	}
 	for _, lib := range libs {
 		if lib.ScanCron == "" {
@@ -256,11 +262,21 @@ func (m *Manager) StartWatcher(ctx context.Context) (*scanner.Watcher, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.watcher = w
 	m.SyncWatcherRoots(ctx, w)
 	go func() {
 		_ = w.Run(ctx)
 	}()
 	return w, nil
+}
+
+// SyncWatcher re-registers watcher roots from all configured libraries.
+// Call this after library create/update/delete to pick up new watch directories.
+func (m *Manager) SyncWatcher() {
+	if m.watcher == nil {
+		return
+	}
+	m.SyncWatcherRoots(context.Background(), m.watcher)
 }
 
 // SyncWatcherRoots registers local root directories of watch-enabled libraries.

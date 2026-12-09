@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/repository"
@@ -69,7 +72,7 @@ func (s *Server) handleAdminListAuditLogs(w http.ResponseWriter, r *http.Request
 		Offset:   parseIntQuery(r, "offset", 0),
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -87,12 +90,43 @@ func (s *Server) handleAdminPurgeAuditLogs(w http.ResponseWriter, r *http.Reques
 	}
 	deleted, err := s.store.PurgeOldAuditLogs(r.Context(), retainDays)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	s.recordAudit(r, nil, "settings", "audit.purge", "audit_logs", "", "success", fmt.Sprintf("retain_days=%d, deleted=%d", retainDays, deleted))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted":     deleted,
 		"retain_days": retainDays,
+	})
+}
+
+// handleAdminBackupDB creates a timestamped backup of the SQLite database using VACUUM INTO.
+func (s *Server) handleAdminBackupDB(w http.ResponseWriter, r *http.Request) {
+	// We need access to the underlying DB path. Use the dataDir to find the DB.
+	dbPath := filepath.Join(s.dataDir, "qingzhou.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		writeError(w, http.StatusNotFound, "数据库文件不存在")
+		return
+	}
+
+	backupDir := filepath.Join(s.dataDir, "backups")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, "创建备份目录失败")
+		return
+	}
+
+	timestamp := time.Now().Format("20060102-150405")
+	backupPath := filepath.Join(backupDir, fmt.Sprintf("qingzhou-%s.db", timestamp))
+
+	// Use the store's DB connection to run VACUUM INTO for a consistent snapshot.
+	if err := s.store.BackupDB(r.Context(), backupPath); err != nil {
+		writeInternalError(w, err)
+		return
+	}
+
+	s.recordAudit(r, nil, "settings", "db.backup", "database", backupPath, "success", "")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"backup_path": backupPath,
+		"timestamp":   timestamp,
 	})
 }

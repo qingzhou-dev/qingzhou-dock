@@ -165,11 +165,29 @@ type TrafficTracker struct {
 // NewTrafficTracker initializes an empty TrafficTracker.
 func NewTrafficTracker() *TrafficTracker {
 	now := time.Now()
-	return &TrafficTracker{
+	t := &TrafficTracker{
 		httpInMeter:    newRateMeter(now),
 		httpOutMeter:   newRateMeter(now),
 		streamOutMeter: newRateMeter(now),
 		sessions:       make(map[string]*sessionEntry),
+	}
+	go t.cleanupLoop()
+	return t
+}
+
+// cleanupLoop periodically removes expired stream sessions to prevent unbounded map growth.
+func (t *TrafficTracker) cleanupLoop() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		now := time.Now()
+		t.mu.Lock()
+		for key, entry := range t.sessions {
+			if entry.activeConnections == 0 && now.Sub(entry.lastActiveAt) > activeStreamTTL {
+				delete(t.sessions, key)
+			}
+		}
+		t.mu.Unlock()
 	}
 }
 

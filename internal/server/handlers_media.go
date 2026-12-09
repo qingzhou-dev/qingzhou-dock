@@ -17,12 +17,12 @@ func (s *Server) handleListAccessibleLibraries(w http.ResponseWriter, r *http.Re
 	u := currentUser(r)
 	ids, err := s.store.GetUserLibraryIDs(r.Context(), u)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	libs, err := s.store.ListLibrariesByIDs(r.Context(), ids)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if libs == nil {
@@ -35,13 +35,13 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	u := currentUser(r)
 	libIDs, err := s.store.GetUserLibraryIDs(r.Context(), u)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	limit := parseIntQuery(r, "limit", 20)
 	items, err := s.store.ListContinueWatching(r.Context(), u.ID, libIDs, limit)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if items == nil {
@@ -54,13 +54,13 @@ func (s *Server) handleNextUp(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	libIDs, err := s.store.GetUserLibraryIDs(r.Context(), u)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	limit := parseIntQuery(r, "limit", 20)
 	items, err := s.store.ListNextUp(r.Context(), u.ID, libIDs, limit)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if items == nil {
@@ -73,7 +73,7 @@ func (s *Server) handleRecentItems(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	libIDs, err := s.store.GetUserLibraryIDs(r.Context(), u)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	limit := parseIntQuery(r, "limit", 20)
@@ -83,7 +83,7 @@ func (s *Server) handleRecentItems(w http.ResponseWriter, r *http.Request) {
 		Limit:      limit,
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if items == nil {
@@ -97,7 +97,7 @@ func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	allowedIDs, err := s.store.GetUserLibraryIDs(r.Context(), u)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 
@@ -133,7 +133,7 @@ func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
 		Offset:      parseIntQuery(r, "offset", 0),
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if items == nil {
@@ -191,12 +191,12 @@ func (s *Server) handleIssuePlaybackToken(w http.ResponseWriter, r *http.Request
 
 	plain, hash, err := auth.GenerateOpaqueToken()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	expiresAt := time.Now().Add(24 * time.Hour)
 	if err := s.store.CreatePlaybackToken(r.Context(), u.ID, sourceID, hash, expiresAt); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	s.recordAudit(r, u, "stream", "stream.issue_token", "source", sourceID, "success", fmt.Sprintf("expires=%s", expiresAt.Format(time.RFC3339)))
@@ -238,7 +238,7 @@ func (s *Server) handleReportProgress(w http.ResponseWriter, r *http.Request) {
 
 	ud, err := s.store.UpsertPlaybackProgress(r.Context(), u.ID, req.ItemID, req.PositionSec, req.DurationSec, threshold)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	if s.traffic != nil {
@@ -281,7 +281,7 @@ func (s *Server) handleSetWatched(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SetWatched(r.Context(), u.ID, id, req.Watched); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"watched": req.Watched})
@@ -302,7 +302,7 @@ func (s *Server) handleSetFavorite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SetFavorite(r.Context(), u.ID, id, req.Favorite); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"favorite": req.Favorite})
@@ -311,7 +311,7 @@ func (s *Server) handleSetFavorite(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListGenres(w http.ResponseWriter, r *http.Request) {
 	genres, err := s.store.ListGenres(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, genres)
@@ -322,7 +322,7 @@ func (s *Server) handleListCollections(w http.ResponseWriter, r *http.Request) {
 	allowedIDs, _ := s.store.GetUserLibraryIDs(r.Context(), u)
 	cols, err := s.store.ListCollections(r.Context(), allowedIDs)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, cols)
@@ -362,7 +362,7 @@ func (s *Server) handleListPersons(w http.ResponseWriter, r *http.Request) {
 		parseIntQuery(r, "offset", 0),
 	)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
