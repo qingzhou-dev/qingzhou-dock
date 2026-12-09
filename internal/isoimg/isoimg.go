@@ -750,8 +750,9 @@ func (u *udfContext) walkDir(dirPath string, icb udfLongAD, visited map[string]b
 		}
 
 		ft, fExtents, fInline, fSize, fErr := u.parseFileEntryAt(childICB)
-		if fErr != nil || ft != 5 {
+		if fErr != nil || (ft != 5 && ft != 249) {
 			// Skip symlinks, metadata streams, or unreadable special entries.
+			// Accept FileType 5 (byte sequence) and 249 (OSTA UDF real-time A/V stream).
 			continue
 		}
 		if fInline != nil {

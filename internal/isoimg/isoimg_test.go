@@ -139,8 +139,11 @@ func TestParseUDF250WithMetadataPartitionAndMultiExtents(t *testing.T) {
 	rootDirData := makeFID(encodeCS0ASCII("BDMV"), true, 2, 1)
 	copy(img[(partStart+2)*sector:], makeEFE(4, 3, uint64(len(rootDirData)), rootDirData, 1))
 
-	// Metadata block 2 (phys block 3): BDMV directory EFE (inline FID for "00001.m2ts" -> meta block 3)
-	bdmvDirData := makeFID(encodeCS0UTF16BE("00001.m2ts"), false, 3, 1)
+	// Metadata block 2 (phys block 3): BDMV directory EFE (inline FIDs for "00001.m2ts" [ft=5] and "00002.m2ts" [ft=249 real-time])
+	bdmvDirData := append(
+		makeFID(encodeCS0UTF16BE("00001.m2ts"), false, 3, 1),
+		makeFID(encodeCS0UTF16BE("00002.m2ts"), false, 4, 1)...,
+	)
 	copy(img[(partStart+3)*sector:], makeEFE(4, 3, uint64(len(bdmvDirData)), bdmvDirData, 2))
 
 	// File payload stored across 2 non-contiguous physical extents:
@@ -160,6 +163,15 @@ func TestParseUDF250WithMetadataPartitionAndMultiExtents(t *testing.T) {
 	binary.LittleEndian.PutUint32(fileADs[20:24], 25)
 	binary.LittleEndian.PutUint16(fileADs[24:26], 0)
 	copy(img[(partStart+4)*sector:], makeEFE(5, 1, 2548, fileADs, 3))
+
+	// Metadata block 4 (phys block 5): Real-Time File (FileType 249) EFE pointing to phys block 26
+	rtPayload := bytes.Repeat([]byte("R"), 1024)
+	copy(img[(partStart+26)*sector:], rtPayload)
+	rtAD := make([]byte, 16)
+	binary.LittleEndian.PutUint32(rtAD[0:4], uint32(len(rtPayload)))
+	binary.LittleEndian.PutUint32(rtAD[4:8], 26)
+	binary.LittleEndian.PutUint16(rtAD[8:10], 0)
+	copy(img[(partStart+5)*sector:], makeEFE(249, 1, uint64(len(rtPayload)), rtAD, 4))
 
 	ra := bytes.NewReader(img)
 	parsed, err := Parse(ra, int64(len(img)))
@@ -183,6 +195,18 @@ func TestParseUDF250WithMetadataPartitionAndMultiExtents(t *testing.T) {
 	expected := append(bytes.Repeat([]byte("A"), 8), bytes.Repeat([]byte("B"), 12)...)
 	if !bytes.Equal(cross, expected) {
 		t.Fatalf("cross-extent mismatch: got %q want %q", cross, expected)
+	}
+
+	rtEntry, rtOK := parsed.FindFile("bdmv/00002.m2ts")
+	if !rtOK || rtEntry.Size != int64(len(rtPayload)) {
+		t.Fatalf("expected UDF real-time file BDMV/00002.m2ts size=%d, got ok=%v entry=%+v", len(rtPayload), rtOK, rtEntry)
+	}
+	rtGot, err := io.ReadAll(OpenEntry(ra, rtEntry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(rtGot, rtPayload) {
+		t.Fatalf("real-time file content mismatch")
 	}
 }
 
