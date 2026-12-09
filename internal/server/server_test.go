@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -644,6 +645,134 @@ func TestSubtitleEncodingNormalizationAndHeaders(t *testing.T) {
 	}
 	if !strings.Contains(assResp.Header.Get("Content-Type"), "text/x-ssa") {
 		t.Fatalf("expected text/x-ssa Content-Type, got %q", assResp.Header.Get("Content-Type"))
+	}
+}
+
+func TestISOStreamingManifestAndRange(t *testing.T) {
+	tmp := t.TempDir()
+	mediaDir := filepath.Join(tmp, "media")
+	_ = os.MkdirAll(mediaDir, 0o755)
+
+	// Build a minimal ISO9660 image containing BDMV/STREAM/00001.m2ts with content "0123456789ABCDEF"
+	const sector = 2048
+	isoBuf := make([]byte, 32*sector)
+	pvd := isoBuf[16*sector : 17*sector]
+	pvd[0] = 1
+	copy(pvd[1:6], "CD001")
+	binary.LittleEndian.PutUint16(pvd[128:130], sector)
+	rootRec := pvd[156 : 156+34]
+	rootRec[0] = 34
+	binary.LittleEndian.PutUint32(rootRec[2:6], 20)
+	binary.LittleEndian.PutUint32(rootRec[10:14], sector)
+	rootRec[25] = 0x02
+	isoBuf[17*sector] = 255
+	copy(isoBuf[17*sector+1:], "CD001")
+
+	addRec := func(dst []byte, extent, size uint32, flags byte, name []byte) []byte {
+		rl := 33 + len(name)
+		if rl%2 == 1 {
+			rl++
+		}
+		r := make([]byte, rl)
+		r[0] = byte(rl)
+		binary.LittleEndian.PutUint32(r[2:6], extent)
+		binary.LittleEndian.PutUint32(r[10:14], size)
+		r[25] = flags
+		r[32] = byte(len(name))
+		copy(r[33:], name)
+		return append(dst, r...)
+	}
+
+	var rootDir []byte
+	rootDir = addRec(rootDir, 20, sector, 0x02, []byte{0x00})
+	rootDir = addRec(rootDir, 20, sector, 0x02, []byte{0x01})
+	rootDir = addRec(rootDir, 21, sector, 0x02, []byte("BDMV"))
+	copy(isoBuf[20*sector:], rootDir)
+
+	var bdmvDir []byte
+	bdmvDir = addRec(bdmvDir, 22, sector, 0x02, []byte("STREAM"))
+	copy(isoBuf[21*sector:], bdmvDir)
+
+	var streamDir []byte
+	streamDir = addRec(streamDir, 25, 16, 0x00, []byte("00001.M2TS;1"))
+	copy(isoBuf[22*sector:], streamDir)
+	copy(isoBuf[25*sector:], []byte("0123456789ABCDEF"))
+
+	_ = os.WriteFile(filepath.Join(mediaDir, "movie.iso"), isoBuf, 0o644)
+
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "iso.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := repository.NewStore(db)
+	ctx := context.Background()
+	tmdb, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := task.NewManager(store, tmdb, imgCache, nil, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	srv := New(store, mgr, tmdb, imgCache, "test-jwt-secret-iso-1234567890abcd", tmp)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	setupRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/auth/setup", "", map[string]string{
+		"username": "admin", "password": "password123",
+	}, http.StatusCreated)
+	adminToken := setupRes["access_token"].(string)
+
+	mountRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/admin/mounts", adminToken, map[string]any{
+		"name": "local", "driver_type": "local", "base_path": mediaDir,
+	}, http.StatusCreated)
+	mountID := int64(mountRes["id"].(float64))
+	libRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/admin/libraries", adminToken, map[string]any{
+		"name": "Movies", "media_type": "movie", "mount_id": mountID, "root_paths": []string{""},
+	}, http.StatusCreated)
+	libID := int64(libRes["id"].(float64))
+
+	mv, _ := store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID: libID, ItemType: model.ItemMovie, Title: "ISO Test", MatchStatus: model.MatchManual,
+	})
+	isoSrc, _ := store.UpsertMediaSource(ctx, &model.MediaSource{
+		MediaItemID: mv.ID, MountID: mountID, RelPath: "movie.iso", SourceType: model.SourceISO, SourceRole: model.RoleMain, FileSize: int64(len(isoBuf)),
+	})
+
+	tokRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/sources/"+strconv.FormatInt(isoSrc.ID, 10)+"/playback-token", adminToken, nil, http.StatusOK)
+	manifestResp, err := ts.Client().Get(ts.URL + tokRes["stream_url"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manifestResp.Body.Close()
+	if manifestResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for ISO manifest, got %d", manifestResp.StatusCode)
+	}
+	var manifest struct {
+		SourceType string `json:"source_type"`
+		Files      []struct {
+			RelPath string `json:"rel_path"`
+			Size    int64  `json:"size"`
+			URL     string `json:"url"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(manifestResp.Body).Decode(&manifest); err != nil || manifest.SourceType != "iso" || len(manifest.Files) != 1 {
+		t.Fatalf("unexpected ISO manifest: %+v (%v)", manifest, err)
+	}
+
+	rangeReq, _ := http.NewRequest(http.MethodGet, ts.URL+manifest.Files[0].URL, nil)
+	rangeReq.Header.Set("Range", "bytes=5-10")
+	rangeResp, err := ts.Client().Do(rangeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rangeResp.Body.Close()
+	if rangeResp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content for ISO internal m2ts, got %d", rangeResp.StatusCode)
+	}
+	var rangeBuf bytes.Buffer
+	_, _ = rangeBuf.ReadFrom(rangeResp.Body)
+	if rangeBuf.String() != "56789A" {
+		t.Fatalf("expected ISO range '56789A', got %q", rangeBuf.String())
 	}
 }
 

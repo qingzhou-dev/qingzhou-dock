@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"mime"
@@ -16,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/auth"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/isoimg"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/storage"
 	"github.com/saintfish/chardet"
@@ -114,26 +116,49 @@ func (s *Server) handleStreamSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Plan B for BDMV: expose the BDMV internal file manifest & streaming URLs for native clients.
-	if src.SourceType == model.SourceBDMV {
+	// Plan B for BDMV & ISO: expose internal file manifest & Range-streamable URLs for native clients.
+	if src.SourceType == model.SourceBDMV || src.SourceType == model.SourceISO {
 		tok := strings.TrimSpace(r.URL.Query().Get("token"))
-		type bdmvEntry struct {
+		type discEntry struct {
 			RelPath string `json:"rel_path"`
 			Size    int64  `json:"size"`
 			URL     string `json:"url"`
 		}
-		entries := make([]bdmvEntry, 0, len(src.BDMVFiles))
-		for _, f := range src.BDMVFiles {
-			u := fmt.Sprintf("/api/v1/stream/%d/bdmv/%s", src.ID, strings.TrimPrefix(f.RelPath, "/"))
-			if tok != "" {
-				u += "?token=" + url.QueryEscape(tok)
+
+		var entries []discEntry
+		if src.SourceType == model.SourceBDMV {
+			entries = make([]discEntry, 0, len(src.BDMVFiles))
+			for _, f := range src.BDMVFiles {
+				u := fmt.Sprintf("/api/v1/stream/%d/bdmv/%s", src.ID, escapePathSegments(f.RelPath))
+				if tok != "" {
+					u += "?token=" + url.QueryEscape(tok)
+				}
+				entries = append(entries, discEntry{
+					RelPath: f.RelPath,
+					Size:    f.Size,
+					URL:     u,
+				})
 			}
-			entries = append(entries, bdmvEntry{
-				RelPath: f.RelPath,
-				Size:    f.Size,
-				URL:     u,
-			})
+		} else {
+			img, _, _, isoErr := s.loadISOImage(r.Context(), src)
+			if isoErr != nil {
+				writeError(w, http.StatusUnprocessableEntity, "无法解析该 ISO 光盘镜像（可能已加密或格式不受支持）")
+				return
+			}
+			entries = make([]discEntry, 0, len(img.Files))
+			for _, f := range img.Files {
+				u := fmt.Sprintf("/api/v1/stream/%d/iso/%s", src.ID, escapePathSegments(f.RelPath))
+				if tok != "" {
+					u += "?token=" + url.QueryEscape(tok)
+				}
+				entries = append(entries, discEntry{
+					RelPath: f.RelPath,
+					Size:    f.Size,
+					URL:     u,
+				})
+			}
 		}
+
 		writeJSON(w, http.StatusOK, map[string]any{
 			"source_id":   src.ID,
 			"source_type": src.SourceType,
@@ -146,6 +171,125 @@ func (s *Server) handleStreamSource(w http.ResponseWriter, r *http.Request) {
 	sessKey := s.traffic.BeginStream(s.buildStreamSessionInfo(r, user, src))
 	defer s.traffic.EndStream(sessKey)
 	s.serveDriverFile(w, r, src.MountID, src.RelPath, src.MtimeUnix, sessKey)
+}
+
+func escapePathSegments(rel string) string {
+	trimmed := strings.TrimPrefix(rel, "/")
+	if trimmed == "" {
+		return ""
+	}
+	parts := strings.Split(trimmed, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
+func (s *Server) loadISOImage(ctx context.Context, src *model.MediaSource) (*isoimg.DiscImage, storage.Driver, time.Time, error) {
+	mount, err := s.store.GetMount(ctx, src.MountID)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	drv, err := storage.NewDriver(*mount)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+
+	modTime := time.Unix(src.MtimeUnix, 0)
+	if src.MtimeUnix <= 0 {
+		if info, sErr := drv.Stat(ctx, src.RelPath); sErr == nil {
+			modTime = info.ModTime
+		}
+	}
+
+	cacheKey := fmt.Sprintf("%d:%d:%d", src.ID, src.MtimeUnix, src.FileSize)
+	if s.isoCache != nil {
+		s.isoCacheMu.RLock()
+		cached, ok := s.isoCache[cacheKey]
+		s.isoCacheMu.RUnlock()
+		if ok && cached != nil {
+			return cached, drv, modTime, nil
+		}
+	}
+
+	rs, err := drv.Open(ctx, src.RelPath)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	defer rs.Close()
+
+	size := src.FileSize
+	if size <= 0 {
+		if end, sErr := rs.Seek(0, io.SeekEnd); sErr == nil {
+			size = end
+		}
+	}
+	img, err := isoimg.Parse(isoimg.ReaderAtFromReadSeeker(rs), size)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+
+	if s.isoCache != nil {
+		s.isoCacheMu.Lock()
+		if len(s.isoCache) >= 64 {
+			s.isoCache = make(map[string]*isoimg.DiscImage)
+		}
+		s.isoCache[cacheKey] = img
+		s.isoCacheMu.Unlock()
+	}
+	return img, drv, modTime, nil
+}
+
+func (s *Server) handleStreamISOFile(w http.ResponseWriter, r *http.Request) {
+	sourceID, err := strconv.ParseInt(chi.URLParam(r, "sourceId"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的媒体文件 ID")
+		return
+	}
+	src, user, ok := s.authorizeSourceStream(r, sourceID)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "未授权访问")
+		return
+	}
+	if src.SourceType != model.SourceISO {
+		writeError(w, http.StatusBadRequest, "该媒体文件不是 ISO 光盘镜像")
+		return
+	}
+
+	subRel := strings.TrimPrefix(path.Clean("/"+chi.URLParam(r, "*")), "/")
+	img, drv, modTime, err := s.loadISOImage(r.Context(), src)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "无法解析该 ISO 光盘镜像")
+		return
+	}
+	entry, found := img.FindFile(subRel)
+	if !found {
+		writeError(w, http.StatusNotFound, "ISO 镜像中未找到该内部文件")
+		return
+	}
+
+	rs, err := drv.Open(r.Context(), src.RelPath)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "存储中未找到该 ISO 镜像文件")
+		return
+	}
+	defer rs.Close()
+
+	sessKey := s.traffic.BeginStream(s.buildStreamSessionInfo(r, user, src))
+	defer s.traffic.EndStream(sessKey)
+
+	w.Header().Set("Content-Type", contentTypeForExt(path.Ext(entry.RelPath)))
+	targetWriter := http.ResponseWriter(w)
+	if sessKey != "" && s.traffic != nil {
+		targetWriter = &countingResponseWriter{
+			ResponseWriter: w,
+			onWrite: func(n uint64) {
+				s.traffic.RecordStreamBytes(sessKey, n)
+			},
+		}
+	}
+	entryRS := isoimg.OpenEntry(isoimg.ReaderAtFromReadSeeker(rs), entry)
+	http.ServeContent(targetWriter, r, path.Base(entry.RelPath), modTime, entryRS)
 }
 
 func (s *Server) handleStreamBDMVFile(w http.ResponseWriter, r *http.Request) {
@@ -407,6 +551,8 @@ func contentTypeForExt(ext string) string {
 		return "video/quicktime"
 	case ".ts", ".m2ts":
 		return "video/mp2t"
+	case ".vob", ".mpg", ".mpeg":
+		return "video/mpeg"
 	case ".avi":
 		return "video/x-msvideo"
 	case ".iso":

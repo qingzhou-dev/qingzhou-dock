@@ -10,12 +10,14 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	webembed "github.com/qingzhou-dev/qingzhou-dock"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/auth"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/isoimg"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/repository"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/scraper"
@@ -40,6 +42,8 @@ type Server struct {
 	dataDir      string
 	jwtSecret    string
 	corsOrigins  map[string]bool
+	isoCacheMu   sync.RWMutex
+	isoCache     map[string]*isoimg.DiscImage
 	router       chi.Router
 }
 
@@ -56,6 +60,7 @@ func New(store *repository.Store, tasks *task.Manager, tmdb *scraper.TMDBClient,
 		dataDir:      dataDir,
 		jwtSecret:    jwtSecret,
 		corsOrigins:  parseCORSOrigins(os.Getenv("QINGZHOU_CORS_ORIGINS")),
+		isoCache:     make(map[string]*isoimg.DiscImage),
 	}
 	s.router = s.buildRouter()
 	return s
@@ -106,6 +111,7 @@ func (s *Server) buildRouter() chi.Router {
 	// Media streaming & static image/subtitle delivery (playback token or JWT)
 	r.Get("/api/v1/stream/{sourceId}", s.handleStreamSource)
 	r.Get("/api/v1/stream/{sourceId}/bdmv/*", s.handleStreamBDMVFile)
+	r.Get("/api/v1/stream/{sourceId}/iso/*", s.handleStreamISOFile)
 	r.Get("/api/v1/subtitles/{streamId}", s.handleDownloadSubtitle)
 	r.Get("/api/v1/subtitles/{streamId}/{filename}", s.handleDownloadSubtitle)
 	r.Get("/api/v1/images/{category}/{key}", s.handleServeImage)

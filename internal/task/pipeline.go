@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
+	"net"
+	"net/http"
 	"path"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/qingzhou-dev/qingzhou-dock/internal/isoimg"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/parser"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/probe"
@@ -253,28 +257,35 @@ func (m *Manager) processDiscoveredSource(
 	var streams []model.MediaStream
 	probedNow := false
 	if !alreadyProbed && m.prober != nil && m.prober.Available() {
-		probeRel := ""
-		if src.SourceType == model.SourceFile {
-			probeRel = src.RelPath
-		} else if src.SourceType == model.SourceBDMV {
-			probeRel = largestBDMVM2TSRel(src.RelPath, src.BDMVFiles)
-		}
-		if probeRel != "" {
-			if localPath, ok := drv.LocalPath(probeRel); ok {
-				if pRes, pErr := m.prober.Probe(ctx, localPath); pErr == nil {
-					now := time.Now().UTC()
-					srcRecord.Container = pRes.Container
-					srcRecord.DurationSec = pRes.DurationSec
-					srcRecord.Bitrate = pRes.Bitrate
-					srcRecord.Width = pRes.Width
-					srcRecord.Height = pRes.Height
-					srcRecord.VideoCodec = pRes.VideoCodec
-					srcRecord.HDRType = pRes.HDRType
-					srcRecord.ProbedAt = &now
-					streams = append(streams, pRes.Streams...)
-					probedNow = true
+		var pRes *probe.Result
+		var pErr error
+		if src.SourceType == model.SourceISO {
+			pRes, pErr = m.probeISOPrimaryStream(ctx, drv, src.RelPath, src.FileSize)
+		} else {
+			probeRel := ""
+			if src.SourceType == model.SourceFile {
+				probeRel = src.RelPath
+			} else if src.SourceType == model.SourceBDMV {
+				probeRel = largestBDMVM2TSRel(src.RelPath, src.BDMVFiles)
+			}
+			if probeRel != "" {
+				if localPath, ok := drv.LocalPath(probeRel); ok {
+					pRes, pErr = m.prober.Probe(ctx, localPath)
 				}
 			}
+		}
+		if pErr == nil && pRes != nil {
+			now := time.Now().UTC()
+			srcRecord.Container = pRes.Container
+			srcRecord.DurationSec = pRes.DurationSec
+			srcRecord.Bitrate = pRes.Bitrate
+			srcRecord.Width = pRes.Width
+			srcRecord.Height = pRes.Height
+			srcRecord.VideoCodec = pRes.VideoCodec
+			srcRecord.HDRType = pRes.HDRType
+			srcRecord.ProbedAt = &now
+			streams = append(streams, pRes.Streams...)
+			probedNow = true
 		}
 	}
 
@@ -1143,6 +1154,63 @@ func largestBDMVM2TSRel(baseRel string, files []model.BDMVFile) string {
 		return bestRel
 	}
 	return strings.TrimSuffix(baseRel, "/") + "/" + strings.TrimPrefix(bestRel, "/")
+}
+
+func pickPrimaryISOEntry(files []isoimg.FileEntry) *isoimg.FileEntry {
+	var best *isoimg.FileEntry
+	for i := range files {
+		f := &files[i]
+		lower := strings.ToLower(f.RelPath)
+		switch strings.ToLower(path.Ext(lower)) {
+		case ".m2ts", ".ts", ".vob", ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".mpg", ".mpeg":
+			if best == nil || f.Size > best.Size {
+				best = f
+			}
+		}
+	}
+	return best
+}
+
+func (m *Manager) probeISOPrimaryStream(ctx context.Context, drv storage.Driver, relPath string, size int64) (*probe.Result, error) {
+	rs, err := drv.Open(ctx, relPath)
+	if err != nil {
+		return nil, err
+	}
+	defer rs.Close()
+
+	if size <= 0 {
+		if end, sErr := rs.Seek(0, io.SeekEnd); sErr == nil {
+			size = end
+		}
+	}
+	ra := isoimg.ReaderAtFromReadSeeker(rs)
+	img, err := isoimg.Parse(ra, size)
+	if err != nil {
+		return nil, err
+	}
+	entry := pickPrimaryISOEntry(img.Files)
+	if entry == nil || entry.Size <= 0 {
+		return nil, errors.New("no playable video entry inside ISO")
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	defer ln.Close()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, path.Base(entry.RelPath), time.Unix(0, 0), isoimg.OpenEntry(ra, entry))
+		}),
+	}
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	defer srv.Close()
+
+	probeURL := fmt.Sprintf("http://%s/%s", ln.Addr().String(), path.Base(entry.RelPath))
+	return m.prober.Probe(ctx, probeURL)
 }
 
 func (m *Manager) syncExternalSubtitlesOnly(ctx context.Context, sourceID int64, extSubs []scanner.ExternalSubtitle) error {

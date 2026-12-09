@@ -2,12 +2,14 @@ package scanner
 
 import (
 	"context"
+	"io"
 	"path"
 	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/qingzhou-dev/qingzhou-dock/internal/fingerprint"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/isoimg"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/storage"
 )
@@ -95,8 +97,10 @@ func Scan(ctx context.Context, drv storage.Driver, rootPaths []string) ([]Discov
 
 				ext := strings.ToLower(path.Ext(info.Name))
 				srcType := model.SourceFile
+				var discFiles []model.BDMVFile
 				if ext == ".iso" {
 					srcType = model.SourceISO
+					discFiles = discoverISOFiles(ctx, drv, info.RelPath, info.Size)
 				}
 				fp := computeFileFingerprint(ctx, drv, info)
 				dirRel := path.Dir(info.RelPath)
@@ -112,6 +116,7 @@ func Scan(ctx context.Context, drv storage.Driver, rootPaths []string) ([]Discov
 					FileSize:    info.Size,
 					MtimeUnix:   info.ModTime.Unix(),
 					Fingerprint: fp,
+					BDMVFiles:   discFiles,
 				})
 				return nil
 			}
@@ -239,6 +244,48 @@ func detectBDMVDir(ctx context.Context, drv storage.Driver, dirRel string) (bool
 		return false, nil, 0, nil
 	}
 	return true, files, totalSize, nil
+}
+
+func isISODiscVideoExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".m2ts", ".ts", ".vob", ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".mpg", ".mpeg":
+		return true
+	default:
+		return false
+	}
+}
+
+func discoverISOFiles(ctx context.Context, drv storage.Driver, relPath string, size int64) []model.BDMVFile {
+	rs, err := drv.Open(ctx, relPath)
+	if err != nil {
+		return nil
+	}
+	defer rs.Close()
+
+	if size <= 0 {
+		if end, sErr := rs.Seek(0, io.SeekEnd); sErr == nil {
+			size = end
+		}
+	}
+	img, err := isoimg.Parse(isoimg.ReaderAtFromReadSeeker(rs), size)
+	if err != nil {
+		return nil
+	}
+
+	var files []model.BDMVFile
+	for _, f := range img.Files {
+		lower := strings.ToLower(f.RelPath)
+		if strings.HasPrefix(lower, "bdmv/") || strings.HasPrefix(lower, "video_ts/") || isISODiscVideoExt(path.Ext(lower)) {
+			files = append(files, model.BDMVFile{
+				RelPath: f.RelPath,
+				Size:    f.Size,
+			})
+			if len(files) >= 2000 {
+				break
+			}
+		}
+	}
+	return files
 }
 
 func computeFileFingerprint(ctx context.Context, drv storage.Driver, info storage.FileInfo) string {
