@@ -451,6 +451,74 @@ func TestMetaTubeEmbeddedScrapeAndRescrape(t *testing.T) {
 	}
 }
 
+func TestIncrementalScanSyncsAddedAndDeletedExternalSubtitles(t *testing.T) {
+	tmp := t.TempDir()
+	mediaRoot := filepath.Join(tmp, "movies")
+	_ = os.MkdirAll(mediaRoot, 0o755)
+	_ = os.WriteFile(filepath.Join(mediaRoot, "Test.2025.mp4"), []byte("video-bytes"), 0o644)
+
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "sub_sync.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := repository.NewStore(db)
+	ctx := context.Background()
+
+	mount, _ := store.CreateMount(ctx, &model.StorageMount{Name: "local", DriverType: model.DriverLocal, BasePath: mediaRoot})
+	lib, _ := store.CreateLibrary(ctx, &model.Library{Name: "Movies", MediaType: model.MediaTypeMovie, MountID: mount.ID, RootPaths: []string{""}})
+
+	tmdbClient, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := NewManager(store, tmdbClient, imgCache, &stubProber{}, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	// 1. Initial scan without external subtitle
+	tk1, err := mgr.EnqueueLibraryScan(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk1.ID)
+
+	items, _, _ := store.ListMediaItems(ctx, repository.ItemFilter{LibraryID: lib.ID})
+	if len(items) != 1 {
+		t.Fatalf("expected 1 movie item, got %d", len(items))
+	}
+	itemID := items[0].ID
+
+	// 2. Add external subtitle without modifying video file -> incremental scan must sync it
+	subPath := filepath.Join(mediaRoot, "Test.2025.chs.srt")
+	if err := os.WriteFile(subPath, []byte("1\n00:00:00,000 --> 00:00:01,000\n你好\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tk2, err := mgr.EnqueueLibraryScan(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk2.ID)
+
+	detail2, err := store.GetItemDetail(ctx, 0, itemID)
+	if err != nil || len(detail2.Sources) != 1 || len(detail2.Sources[0].Streams) != 2 {
+		t.Fatalf("expected 1 embedded video + 1 added external subtitle, got %+v (%v)", detail2, err)
+	}
+
+	// 3. Remove external subtitle without modifying video file -> incremental scan must prune it
+	if err := os.Remove(subPath); err != nil {
+		t.Fatal(err)
+	}
+	tk3, err := mgr.EnqueueLibraryScan(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk3.ID)
+
+	detail3, err := store.GetItemDetail(ctx, 0, itemID)
+	if err != nil || len(detail3.Sources) != 1 || len(detail3.Sources[0].Streams) != 1 {
+		t.Fatalf("expected external subtitle pruned down to 1 embedded video stream, got %+v (%v)", detail3, err)
+	}
+}
+
 func waitForTask(t *testing.T, store *repository.Store, taskID int64) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

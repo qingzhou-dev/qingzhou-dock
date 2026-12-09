@@ -1,19 +1,28 @@
 package server
 
 import (
+	"bytes"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/auth"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/storage"
+	"github.com/saintfish/chardet"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
+	"golang.org/x/text/encoding/unicode"
 )
 
 func (s *Server) authorizeSourceStream(r *http.Request, sourceID int64) (*model.MediaSource, *model.User, bool) {
@@ -193,7 +202,134 @@ func (s *Server) handleDownloadSubtitle(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnauthorized, "未授权访问")
 		return
 	}
+
+	baseName := path.Base(st.RelPath)
+	if disp := mime.FormatMediaType("inline", map[string]string{"filename": baseName}); disp != "" {
+		w.Header().Set("Content-Disposition", disp)
+	}
+
+	if isTextSubtitleExt(path.Ext(st.RelPath)) {
+		s.serveTextSubtitle(w, r, src.MountID, st.RelPath, src.MtimeUnix)
+		return
+	}
 	s.serveDriverFile(w, r, src.MountID, st.RelPath, src.MtimeUnix, "")
+}
+
+func isTextSubtitleExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".srt", ".ass", ".ssa", ".vtt":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) serveTextSubtitle(w http.ResponseWriter, r *http.Request, mountID int64, relPath string, mtimeUnix int64) {
+	mount, err := s.store.GetMount(r.Context(), mountID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "存储挂载点不存在")
+		return
+	}
+	drv, err := storage.NewDriver(*mount)
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	if mount.RedirectEnabled {
+		if directURL, ok, err := drv.DirectURL(r.Context(), relPath); err == nil && ok && directURL != "" {
+			http.Redirect(w, r, directURL, http.StatusFound)
+			return
+		}
+	}
+
+	rs, err := drv.Open(r.Context(), relPath)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "存储中未找到该字幕文件")
+		return
+	}
+	defer rs.Close()
+
+	modTime := time.Unix(mtimeUnix, 0)
+	if info, sErr := drv.Stat(r.Context(), relPath); sErr == nil {
+		modTime = info.ModTime
+	}
+
+	// Read up to 32 MiB to normalize legacy GBK/GB18030/Big5/UTF-16 subtitles into UTF-8.
+	const maxTextSubtitleBytes = 32 * 1024 * 1024
+	raw, err := io.ReadAll(io.LimitReader(rs, maxTextSubtitleBytes+1))
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	if len(raw) > maxTextSubtitleBytes {
+		_, _ = rs.Seek(0, io.SeekStart)
+		w.Header().Set("Content-Type", contentTypeForExt(path.Ext(relPath)))
+		http.ServeContent(w, r, path.Base(relPath), modTime, rs)
+		return
+	}
+
+	normalized := normalizeSubtitleToUTF8(raw)
+	w.Header().Set("Content-Type", contentTypeForExt(path.Ext(relPath)))
+	http.ServeContent(w, r, path.Base(relPath), modTime, bytes.NewReader(normalized))
+}
+
+func normalizeSubtitleToUTF8(raw []byte) []byte {
+	if len(raw) == 0 {
+		return raw
+	}
+	// Strip UTF-8 BOM if present and content is already valid UTF-8.
+	if bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		trimmed := raw[3:]
+		if utf8.Valid(trimmed) {
+			return trimmed
+		}
+	}
+	// Detect UTF-16 LE / BE BOM explicitly before utf8.Valid check.
+	if bytes.HasPrefix(raw, []byte{0xFF, 0xFE}) || bytes.HasPrefix(raw, []byte{0xFE, 0xFF}) {
+		dec := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewDecoder()
+		if out, err := dec.Bytes(raw); err == nil && utf8.Valid(out) {
+			return out
+		}
+	}
+	if utf8.Valid(raw) {
+		return raw
+	}
+
+	if res, err := chardet.NewTextDetector().DetectBest(raw); err == nil && res != nil {
+		cs := strings.ToLower(res.Charset)
+		switch {
+		case strings.Contains(cs, "gb"), strings.Contains(cs, "hz"):
+			if out, dErr := simplifiedchinese.GB18030.NewDecoder().Bytes(raw); dErr == nil && utf8.Valid(out) {
+				return out
+			}
+		case strings.Contains(cs, "big5"):
+			if out, dErr := traditionalchinese.Big5.NewDecoder().Bytes(raw); dErr == nil && utf8.Valid(out) {
+				return out
+			}
+		case strings.Contains(cs, "shift"), strings.Contains(cs, "sjis"):
+			if out, dErr := japanese.ShiftJIS.NewDecoder().Bytes(raw); dErr == nil && utf8.Valid(out) {
+				return out
+			}
+		case strings.Contains(cs, "euc-jp"):
+			if out, dErr := japanese.EUCJP.NewDecoder().Bytes(raw); dErr == nil && utf8.Valid(out) {
+				return out
+			}
+		case strings.Contains(cs, "utf-16le"):
+			if out, dErr := unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM).NewDecoder().Bytes(raw); dErr == nil && utf8.Valid(out) {
+				return out
+			}
+		case strings.Contains(cs, "utf-16be"):
+			if out, dErr := unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM).NewDecoder().Bytes(raw); dErr == nil && utf8.Valid(out) {
+				return out
+			}
+		}
+	}
+
+	// Fallback to GB18030 (superset of GBK/GB2312) for Chinese subtitle files.
+	if out, err := simplifiedchinese.GB18030.NewDecoder().Bytes(raw); err == nil && utf8.Valid(out) {
+		return out
+	}
+	return raw
 }
 
 func (s *Server) serveDriverFile(w http.ResponseWriter, r *http.Request, mountID int64, relPath string, mtimeUnix int64, sessionKey string) {
@@ -280,7 +416,11 @@ func contentTypeForExt(ext string) string {
 	case ".vtt":
 		return "text/vtt; charset=utf-8"
 	case ".ass", ".ssa":
+		return "text/x-ssa; charset=utf-8"
+	case ".idx":
 		return "text/plain; charset=utf-8"
+	case ".sup":
+		return "application/x-pgs"
 	default:
 		return "application/octet-stream"
 	}

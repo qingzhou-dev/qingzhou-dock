@@ -185,6 +185,7 @@ func (m *Manager) processDiscoveredSource(
 					existing.IsMissing = false
 					_, _ = m.store.UpsertMediaSource(ctx, existing)
 				}
+				_ = m.syncExternalSubtitlesOnly(ctx, existing.ID, src.ExternalSubtitles)
 				return processOutcome{
 					isMatched: true,
 					action:    "skipped",
@@ -251,20 +252,28 @@ func (m *Manager) processDiscoveredSource(
 	alreadyProbed := existing != nil && existing.ProbedAt != nil && existing.FileSize == src.FileSize && existing.MtimeUnix == src.MtimeUnix
 	var streams []model.MediaStream
 	probedNow := false
-	if !alreadyProbed && src.SourceType == model.SourceFile && m.prober != nil && m.prober.Available() {
-		if localPath, ok := drv.LocalPath(src.RelPath); ok {
-			if pRes, pErr := m.prober.Probe(ctx, localPath); pErr == nil {
-				now := time.Now().UTC()
-				srcRecord.Container = pRes.Container
-				srcRecord.DurationSec = pRes.DurationSec
-				srcRecord.Bitrate = pRes.Bitrate
-				srcRecord.Width = pRes.Width
-				srcRecord.Height = pRes.Height
-				srcRecord.VideoCodec = pRes.VideoCodec
-				srcRecord.HDRType = pRes.HDRType
-				srcRecord.ProbedAt = &now
-				streams = append(streams, pRes.Streams...)
-				probedNow = true
+	if !alreadyProbed && m.prober != nil && m.prober.Available() {
+		probeRel := ""
+		if src.SourceType == model.SourceFile {
+			probeRel = src.RelPath
+		} else if src.SourceType == model.SourceBDMV {
+			probeRel = largestBDMVM2TSRel(src.RelPath, src.BDMVFiles)
+		}
+		if probeRel != "" {
+			if localPath, ok := drv.LocalPath(probeRel); ok {
+				if pRes, pErr := m.prober.Probe(ctx, localPath); pErr == nil {
+					now := time.Now().UTC()
+					srcRecord.Container = pRes.Container
+					srcRecord.DurationSec = pRes.DurationSec
+					srcRecord.Bitrate = pRes.Bitrate
+					srcRecord.Width = pRes.Width
+					srcRecord.Height = pRes.Height
+					srcRecord.VideoCodec = pRes.VideoCodec
+					srcRecord.HDRType = pRes.HDRType
+					srcRecord.ProbedAt = &now
+					streams = append(streams, pRes.Streams...)
+					probedNow = true
+				}
 			}
 		}
 	}
@@ -274,13 +283,15 @@ func (m *Manager) processDiscoveredSource(
 		return processOutcome{}, err
 	}
 	if probedNow || !alreadyProbed {
-		for _, extSub := range src.ExternalSubtitles {
+		nextIdx := nextExternalStreamIndex(streams)
+		for i, extSub := range src.ExternalSubtitles {
 			streams = append(streams, model.MediaStream{
-				StreamIndex: len(streams),
+				StreamIndex: nextIdx + i,
 				StreamType:  model.StreamSubtitle,
 				Codec:       extSub.Codec,
 				Language:    extSub.Language,
 				Title:       extSub.Title,
+				IsDefault:   extSub.IsDefault,
 				IsExternal:  true,
 				RelPath:     extSub.RelPath,
 			})
@@ -1106,43 +1117,96 @@ func (m *Manager) cacheTMDBImage(ctx context.Context, category, key, tmdbPath st
 	return relKey
 }
 
-func (m *Manager) syncExternalSubtitlesOnly(ctx context.Context, sourceID int64, extSubs []scanner.ExternalSubtitle) error {
-	if len(extSubs) == 0 {
-		return nil
+func nextExternalStreamIndex(streams []model.MediaStream) int {
+	maxIdx := -1
+	for _, st := range streams {
+		if st.StreamIndex > maxIdx {
+			maxIdx = st.StreamIndex
+		}
 	}
-	// Preserve existing embedded streams while refreshing external subtitles.
+	return maxIdx + 1
+}
+
+func largestBDMVM2TSRel(baseRel string, files []model.BDMVFile) string {
+	var bestRel string
+	var bestSize int64 = -1
+	for _, f := range files {
+		if strings.HasSuffix(strings.ToLower(f.RelPath), ".m2ts") && f.Size > bestSize {
+			bestSize = f.Size
+			bestRel = f.RelPath
+		}
+	}
+	if bestRel == "" {
+		return ""
+	}
+	if baseRel == "" {
+		return bestRel
+	}
+	return strings.TrimSuffix(baseRel, "/") + "/" + strings.TrimPrefix(bestRel, "/")
+}
+
+func (m *Manager) syncExternalSubtitlesOnly(ctx context.Context, sourceID int64, extSubs []scanner.ExternalSubtitle) error {
 	rows, err := m.store.DB().QueryContext(ctx, `
-		SELECT stream_index, stream_type, codec, language, title, channels, is_default
-		FROM media_streams WHERE source_id = ? AND is_external = 0
+		SELECT stream_index, stream_type, codec, language, title, channels, is_default, is_external, rel_path
+		FROM media_streams WHERE source_id = ?
+		ORDER BY is_external ASC, stream_index ASC, id ASC
 	`, sourceID)
 	if err != nil {
 		return err
 	}
-	var streams []model.MediaStream
+	var embedded []model.MediaStream
+	var currentExt []model.MediaStream
 	for rows.Next() {
 		var st model.MediaStream
 		var stype string
-		var def int
-		if err := rows.Scan(&st.StreamIndex, &stype, &st.Codec, &st.Language, &st.Title, &st.Channels, &def); err == nil {
+		var def, ext int
+		if err := rows.Scan(&st.StreamIndex, &stype, &st.Codec, &st.Language, &st.Title, &st.Channels, &def, &ext, &st.RelPath); err == nil {
 			st.StreamType = model.StreamType(stype)
 			st.IsDefault = def == 1
-			streams = append(streams, st)
+			st.IsExternal = ext == 1
+			if st.IsExternal {
+				currentExt = append(currentExt, st)
+			} else {
+				embedded = append(embedded, st)
+			}
 		}
 	}
 	rows.Close()
 
-	for _, s := range extSubs {
+	if externalSubtitlesEqual(currentExt, extSubs) {
+		return nil
+	}
+
+	nextIdx := nextExternalStreamIndex(embedded)
+	streams := make([]model.MediaStream, 0, len(embedded)+len(extSubs))
+	streams = append(streams, embedded...)
+	for i, s := range extSubs {
 		streams = append(streams, model.MediaStream{
-			StreamIndex: len(streams),
+			StreamIndex: nextIdx + i,
 			StreamType:  model.StreamSubtitle,
 			Codec:       s.Codec,
 			Language:    s.Language,
 			Title:       s.Title,
+			IsDefault:   s.IsDefault,
 			IsExternal:  true,
 			RelPath:     s.RelPath,
 		})
 	}
 	return m.store.ReplaceSourceStreams(ctx, sourceID, streams)
+}
+
+func externalSubtitlesEqual(current []model.MediaStream, incoming []scanner.ExternalSubtitle) bool {
+	if len(current) != len(incoming) {
+		return false
+	}
+	for i := range incoming {
+		c := current[i]
+		n := incoming[i]
+		if c.RelPath != n.RelPath || c.Codec != n.Codec || c.Language != n.Language || c.Title != n.Title || c.IsDefault != n.IsDefault {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manager) searchMovieForParsed(ctx context.Context, parsed parser.ParsedMedia, relPath string) ([]scraper.SearchResult, error) {

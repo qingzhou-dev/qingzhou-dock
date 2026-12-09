@@ -18,6 +18,7 @@ import (
 	"github.com/qingzhou-dev/qingzhou-dock/internal/repository"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/scraper"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/task"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
@@ -548,6 +549,101 @@ func TestLoginBruteForceLockoutAndRecovery(t *testing.T) {
 	_ = json.NewDecoder(unauthResp.Body).Decode(&unauthOut)
 	if msg, _ := unauthOut["error"].(string); !strings.Contains(msg, "缺少认证令牌") {
 		t.Fatalf("expected Chinese missing token message, got %q", msg)
+	}
+}
+
+func TestSubtitleEncodingNormalizationAndHeaders(t *testing.T) {
+	tmp := t.TempDir()
+	mediaDir := filepath.Join(tmp, "media")
+	_ = os.MkdirAll(mediaDir, 0o755)
+	_ = os.WriteFile(filepath.Join(mediaDir, "movie.mp4"), []byte("video"), 0o644)
+
+	gbkText, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte("1\n00:00:01,000 --> 00:00:03,000\n轻舟影院测试字幕\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(mediaDir, "movie.chs.srt"), gbkText, 0o644)
+	_ = os.WriteFile(filepath.Join(mediaDir, "movie.ass"), []byte("\xEF\xBB\xBF[Script Info]\nTitle: Test\n"), 0o644)
+
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "subs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := repository.NewStore(db)
+	ctx := context.Background()
+	tmdb, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := task.NewManager(store, tmdb, imgCache, nil, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	srv := New(store, mgr, tmdb, imgCache, "test-jwt-secret-subs-1234567890abcd", tmp)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	setupRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/auth/setup", "", map[string]string{
+		"username": "admin", "password": "password123",
+	}, http.StatusCreated)
+	adminToken := setupRes["access_token"].(string)
+
+	mountRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/admin/mounts", adminToken, map[string]any{
+		"name": "local", "driver_type": "local", "base_path": mediaDir,
+	}, http.StatusCreated)
+	mountID := int64(mountRes["id"].(float64))
+	libRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/admin/libraries", adminToken, map[string]any{
+		"name": "Movies", "media_type": "movie", "mount_id": mountID, "root_paths": []string{""},
+	}, http.StatusCreated)
+	libID := int64(libRes["id"].(float64))
+
+	mv, _ := store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID: libID, ItemType: model.ItemMovie, Title: "Sub Test", MatchStatus: model.MatchManual,
+	})
+	src, _ := store.UpsertMediaSource(ctx, &model.MediaSource{
+		MediaItemID: mv.ID, MountID: mountID, RelPath: "movie.mp4", SourceType: model.SourceFile, SourceRole: model.RoleMain, FileSize: 5,
+	})
+	_ = store.ReplaceSourceStreams(ctx, src.ID, []model.MediaStream{
+		{StreamIndex: 0, StreamType: model.StreamSubtitle, Codec: "srt", Language: "zh-hans", IsExternal: true, RelPath: "movie.chs.srt"},
+		{StreamIndex: 1, StreamType: model.StreamSubtitle, Codec: "ass", Language: "zh", IsExternal: true, RelPath: "movie.ass"},
+	})
+
+	detail := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items/"+strconv.FormatInt(mv.ID, 10), adminToken, nil, http.StatusOK)
+	sources := detail["sources"].([]any)
+	streams := sources[0].(map[string]any)["streams"].([]any)
+	srtID := int64(streams[0].(map[string]any)["id"].(float64))
+	assID := int64(streams[1].(map[string]any)["id"].(float64))
+
+	tokRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/sources/"+strconv.FormatInt(src.ID, 10)+"/playback-token", adminToken, nil, http.StatusOK)
+	tok := tokRes["token"].(string)
+
+	// GB18030 SRT should be normalized to UTF-8 and include Content-Disposition filename
+	srtResp, err := ts.Client().Get(ts.URL + "/api/v1/subtitles/" + strconv.FormatInt(srtID, 10) + "?token=" + tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srtResp.Body.Close()
+	var srtBuf bytes.Buffer
+	_, _ = srtBuf.ReadFrom(srtResp.Body)
+	if !strings.Contains(srtBuf.String(), "轻舟影院测试字幕") {
+		t.Fatalf("expected GB18030 subtitle transcoded to UTF-8, got %q", srtBuf.String())
+	}
+	if !strings.Contains(srtResp.Header.Get("Content-Disposition"), "movie.chs.srt") {
+		t.Fatalf("expected Content-Disposition with movie.chs.srt, got %q", srtResp.Header.Get("Content-Disposition"))
+	}
+
+	// Filename-suffixed subtitle route should work and strip UTF-8 BOM + return text/x-ssa
+	assResp, err := ts.Client().Get(ts.URL + "/api/v1/subtitles/" + strconv.FormatInt(assID, 10) + "/movie.ass?token=" + tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer assResp.Body.Close()
+	var assBuf bytes.Buffer
+	_, _ = assBuf.ReadFrom(assResp.Body)
+	if strings.HasPrefix(assBuf.String(), "\xEF\xBB\xBF") || !strings.HasPrefix(assBuf.String(), "[Script Info]") {
+		t.Fatalf("expected UTF-8 BOM stripped from ASS, got %q", assBuf.String())
+	}
+	if !strings.Contains(assResp.Header.Get("Content-Type"), "text/x-ssa") {
+		t.Fatalf("expected text/x-ssa Content-Type, got %q", assResp.Header.Get("Content-Type"))
 	}
 }
 

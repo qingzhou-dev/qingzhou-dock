@@ -107,6 +107,7 @@ func (s *Server) buildRouter() chi.Router {
 	r.Get("/api/v1/stream/{sourceId}", s.handleStreamSource)
 	r.Get("/api/v1/stream/{sourceId}/bdmv/*", s.handleStreamBDMVFile)
 	r.Get("/api/v1/subtitles/{streamId}", s.handleDownloadSubtitle)
+	r.Get("/api/v1/subtitles/{streamId}/{filename}", s.handleDownloadSubtitle)
 	r.Get("/api/v1/images/{category}/{key}", s.handleServeImage)
 
 	// Authenticated APIs (native/desktop clients + admin)
