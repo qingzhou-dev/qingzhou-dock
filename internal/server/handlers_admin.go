@@ -1032,6 +1032,14 @@ func (s *Server) handleAdminBrowseFS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的路径")
 		return
 	}
+
+	// Block sensitive system directories to prevent information disclosure.
+	if isSensitiveSystemPath(absPath) {
+		s.recordAudit(r, nil, "settings", "fs.browse", "system_path", absPath, "blocked", "path is a sensitive system directory")
+		writeError(w, http.StatusForbidden, "禁止浏览系统敏感目录")
+		return
+	}
+
 	st, err := os.Stat(absPath)
 	if err != nil || !st.IsDir() {
 		writeError(w, http.StatusBadRequest, "目录不存在")
@@ -1040,7 +1048,7 @@ func (s *Server) handleAdminBrowseFS(w http.ResponseWriter, r *http.Request) {
 
 	dirEntries, err := os.ReadDir(absPath)
 	if err != nil {
-		writeError(w, http.StatusForbidden, "无法读取目录："+err.Error())
+		writeError(w, http.StatusForbidden, "无法读取目录")
 		return
 	}
 
@@ -1067,12 +1075,39 @@ func (s *Server) handleAdminBrowseFS(w http.ResponseWriter, r *http.Request) {
 		parent = ""
 	}
 
+	s.recordAudit(r, nil, "settings", "fs.browse", "directory", absPath, "success", "")
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"current_path": absPath,
 		"parent_path":  parent,
 		"quick_roots":  quickRoots,
 		"entries":      entries,
 	})
+}
+
+// isSensitiveSystemPath returns true for directories that should not be browsable
+// via the admin FS browser (prevents information disclosure).
+func isSensitiveSystemPath(absPath string) bool {
+	// Normalize: strip trailing slash for consistent comparison.
+	clean := strings.TrimSuffix(filepath.Clean(absPath), "/")
+	// On Windows, case-insensitive compare.
+	if runtime.GOOS == "windows" {
+		clean = strings.ToLower(clean)
+	}
+	sensitive := []string{
+		"/proc", "/sys", "/dev", "/etc", "/root", "/boot", "/run", "/snap",
+		"/var/lib/docker", "/var/lib/containers",
+	}
+	for _, s := range sensitive {
+		s = strings.TrimSuffix(s, "/")
+		if runtime.GOOS == "windows" {
+			s = strings.ToLower(s)
+		}
+		if clean == s || strings.HasPrefix(clean, s+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleAdminBrowseMount(w http.ResponseWriter, r *http.Request) {

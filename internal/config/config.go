@@ -24,6 +24,7 @@ type Config struct {
 	FFmpegPath    string
 	JWTSecret     string
 	LogLevel      string
+	CORSOrigins   string // comma-separated list of allowed CORS origins; empty = same-origin only
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -51,6 +52,7 @@ func Load() (*Config, error) {
 	ffprobePath := getEnv("QINGZHOU_FFPROBE_PATH", "ffprobe")
 	ffmpegPath := getEnv("QINGZHOU_FFMPEG_PATH", "ffmpeg")
 	logLevel := strings.ToLower(getEnv("QINGZHOU_LOG_LEVEL", "info"))
+	corsOrigins := getEnv("QINGZHOU_CORS_ORIGINS", "")
 
 	if err := ensureDirs(absDataDir, imagesDir, filepath.Dir(dbPath)); err != nil {
 		return nil, err
@@ -75,6 +77,7 @@ func Load() (*Config, error) {
 		FFmpegPath:    ffmpegPath,
 		JWTSecret:     jwtSecret,
 		LogLevel:      logLevel,
+		CORSOrigins:   corsOrigins,
 	}, nil
 }
 

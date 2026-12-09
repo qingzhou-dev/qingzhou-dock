@@ -190,8 +190,13 @@ func writeResizedJPEG(src image.Image, maxWidth int, outPath string) error {
 }
 
 func sanitizeSegment(s string) string {
-	s = strings.ReplaceAll(s, "..", "")
-	s = strings.ReplaceAll(s, "/", "_")
-	s = strings.ReplaceAll(s, "\\", "_")
-	return s
+	// Whitelist approach: keep only alphanumeric, dash, underscore, and dot.
+	// This prevents path traversal (.., /, \) and other special characters.
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

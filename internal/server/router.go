@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 
@@ -37,6 +38,7 @@ type Server struct {
 	loginGuard   *loginGuard
 	dataDir      string
 	jwtSecret    string
+	corsOrigins  map[string]bool
 	router       chi.Router
 }
 
@@ -52,9 +54,23 @@ func New(store *repository.Store, tasks *task.Manager, tmdb *scraper.TMDBClient,
 		loginGuard:   newLoginGuard(),
 		dataDir:      dataDir,
 		jwtSecret:    jwtSecret,
+		corsOrigins:  parseCORSOrigins(os.Getenv("QINGZHOU_CORS_ORIGINS")),
 	}
 	s.router = s.buildRouter()
 	return s
+}
+
+// parseCORSOrigins parses a comma-separated list of allowed CORS origins.
+// Returns an empty map when the value is empty (same-origin only, no CORS headers sent).
+func parseCORSOrigins(raw string) map[string]bool {
+	origins := map[string]bool{}
+	for _, o := range strings.Split(raw, ",") {
+		o = strings.TrimSpace(o)
+		if o != "" {
+			origins[o] = true
+		}
+	}
+	return origins
 }
 
 // SetMetaTube attaches the embedded MetaTube engine for admin search and image preview.
@@ -71,7 +87,7 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
-	r.Use(corsMiddleware)
+	r.Use(s.corsMiddleware)
 	r.Use(s.traffic.Middleware)
 
 	r.Get("/api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
@@ -292,11 +308,18 @@ func decodeJSON(r *http.Request, dst any) error {
 	return json.NewDecoder(io.LimitReader(r.Body, 2*1024*1024)).Decode(dst)
 }
 
-func corsMiddleware(next http.Handler) http.Handler {
+func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		origin := r.Header.Get("Origin")
+		// If no allowed origins configured, only same-origin requests are permitted.
+		// No CORS headers are sent for cross-origin requests, so browsers block them.
+		if len(s.corsOrigins) > 0 {
+			if origin != "" && s.corsOrigins[origin] {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			}
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
