@@ -98,11 +98,17 @@ func (m *Manager) ReloadConfig(ctx context.Context) error {
 		return err
 	}
 	enabled := strings.EqualFold(strings.TrimSpace(settings["qb_enabled"]), "true")
+	authMode := strings.ToLower(strings.TrimSpace(settings["qb_auth_mode"]))
+	apiKey := strings.TrimSpace(settings["qb_api_key"])
 	cfg := qbittorrent.Config{
-		Enabled:  enabled,
-		BaseURL:  settings["qb_url"],
-		Username: settings["qb_username"],
-		Password: settings["qb_password"],
+		Enabled: enabled,
+		BaseURL: settings["qb_url"],
+	}
+	if authMode == "api_key" || (authMode == "" && apiKey != "") {
+		cfg.APIKey = apiKey
+	} else {
+		cfg.Username = settings["qb_username"]
+		cfg.Password = settings["qb_password"]
 	}
 	if err := m.qb.UpdateConfig(cfg); err != nil {
 		return err

@@ -18,9 +18,12 @@ import (
 )
 
 // Config holds qBittorrent WebUI connection credentials.
+// Provide APIKey (qBittorrent v5.2+) for stateless Bearer authentication,
+// or Username/Password for traditional cookie login (v4.x - v5.1).
 type Config struct {
 	Enabled  bool
 	BaseURL  string
+	APIKey   string
 	Username string
 	Password string
 }
@@ -97,6 +100,7 @@ func (c *Client) UpdateConfig(cfg Config) error {
 	c.cfg = Config{
 		Enabled:  cfg.Enabled,
 		BaseURL:  trimmedURL,
+		APIKey:   strings.TrimSpace(cfg.APIKey),
 		Username: strings.TrimSpace(cfg.Username),
 		Password: cfg.Password,
 	}
@@ -197,11 +201,30 @@ func (c *Client) ensureLoggedIn(ctx context.Context, force bool) error {
 }
 
 func (c *Client) doAuthenticated(ctx context.Context, makeReq func(baseURL string) (*http.Request, error)) (*http.Response, error) {
-	if err := c.ensureLoggedIn(ctx, false); err != nil {
-		return nil, err
-	}
 	cfg, cli, err := c.snapshot()
 	if err != nil {
+		return nil, err
+	}
+
+	if cfg.APIKey != "" {
+		req, err := makeReq(cfg.BaseURL)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+		req.Header.Set("Referer", cfg.BaseURL)
+		resp, err := cli.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
+			_ = resp.Body.Close()
+			return nil, errors.New("qBittorrent API Key 无效或已失效，请检查 WebUI 设置中生成的密钥")
+		}
+		return resp, nil
+	}
+
+	if err := c.ensureLoggedIn(ctx, false); err != nil {
 		return nil, err
 	}
 

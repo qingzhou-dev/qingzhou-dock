@@ -121,6 +121,24 @@ func TestServerDownloadAndRSSAdminWorkflow(t *testing.T) {
 		t.Fatalf("expected qb_password stripped from response")
 	}
 
+	// Verify API Key auth mode and masking
+	apiKeySettings := doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/admin/settings", adminToken, map[string]string{
+		"qb_enabled":   "true",
+		"qb_url":       qbSrv.URL,
+		"qb_auth_mode": "api_key",
+		"qb_api_key":   "qbt_secret_bearer_token_123456",
+	}, http.StatusOK)
+	if apiKeySettings["qb_api_key_configured"] != "true" || apiKeySettings["qb_auth_mode"] != "api_key" {
+		t.Fatalf("expected qb_api_key masked and auth mode persisted, got %+v", apiKeySettings)
+	}
+	if _, leaked := apiKeySettings["qb_api_key"]; leaked {
+		t.Fatalf("expected qb_api_key stripped from response")
+	}
+	// Restore password mode for mock server /api/v2/auth/login flow below
+	doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/admin/settings", adminToken, map[string]string{
+		"qb_auth_mode": "password",
+	}, http.StatusOK)
+
 	// Test qB connectivity endpoint
 	testRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/admin/settings/test-qb", adminToken, nil, http.StatusOK)
 	if testRes["version"] != "v5.0.2" {

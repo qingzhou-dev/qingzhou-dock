@@ -722,9 +722,14 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	for k, v := range req {
 		switch k {
 		case "tmdb_api_key_configured", "tmdb_api_key_hint", "clear_tmdb_api_key",
-			"qb_password_configured", "qb_password_hint", "clear_qb_password":
+			"qb_password_configured", "qb_password_hint", "clear_qb_password",
+			"qb_api_key_configured", "qb_api_key_hint", "clear_qb_api_key":
 			continue
 		case "tmdb_api_key":
+			if strings.TrimSpace(v) != "" {
+				toSave[k] = strings.TrimSpace(v)
+			}
+		case "qb_api_key":
 			if strings.TrimSpace(v) != "" {
 				toSave[k] = strings.TrimSpace(v)
 			}
@@ -743,6 +748,9 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	}
 	if req["clear_qb_password"] == "true" {
 		toSave["qb_password"] = ""
+	}
+	if req["clear_qb_api_key"] == "true" {
+		toSave["qb_api_key"] = ""
 	}
 
 	if len(toSave) > 0 {
@@ -778,9 +786,9 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 }
 
 func sanitizeSettingsForResponse(raw map[string]string) map[string]string {
-	out := make(map[string]string, len(raw)+4)
+	out := make(map[string]string, len(raw)+6)
 	for k, v := range raw {
-		if k == "tmdb_api_key" || k == "qb_password" {
+		if k == "tmdb_api_key" || k == "qb_password" || k == "qb_api_key" {
 			continue
 		}
 		if k == "tmdb_api_base_url" {
@@ -804,6 +812,21 @@ func sanitizeSettingsForResponse(raw map[string]string) map[string]string {
 	} else {
 		out["qb_password_configured"] = "false"
 		out["qb_password_hint"] = ""
+	}
+	qbAPIKey := strings.TrimSpace(raw["qb_api_key"])
+	if qbAPIKey != "" {
+		out["qb_api_key_configured"] = "true"
+		out["qb_api_key_hint"] = maskSecret(qbAPIKey)
+	} else {
+		out["qb_api_key_configured"] = "false"
+		out["qb_api_key_hint"] = ""
+	}
+	if strings.TrimSpace(out["qb_auth_mode"]) == "" {
+		if qbAPIKey != "" || (raw["qb_username"] == "" && qbPass == "") {
+			out["qb_auth_mode"] = "api_key"
+		} else {
+			out["qb_auth_mode"] = "password"
+		}
 	}
 	if strings.TrimSpace(out["qb_enabled"]) == "" {
 		out["qb_enabled"] = "false"

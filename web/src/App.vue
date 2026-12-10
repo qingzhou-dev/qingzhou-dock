@@ -53,7 +53,7 @@ function logout() {
           </el-menu-item>
           <el-menu-item index="/settings">
             <el-icon><Setting /></el-icon>
-            <span>刮削设置</span>
+            <span>系统与刮削</span>
           </el-menu-item>
           <el-menu-item index="/audit">
             <el-icon><Document /></el-icon>

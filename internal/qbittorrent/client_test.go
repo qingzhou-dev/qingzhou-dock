@@ -124,3 +124,41 @@ func TestIsTorrentCompleted(t *testing.T) {
 		}
 	}
 }
+
+func TestClientBearerAPIKeyAuth(t *testing.T) {
+	var loginCalled atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			loginCalled.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+		case "/api/v2/app/version":
+			if r.Header.Get("Authorization") != "Bearer qbt_testkey123456" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte("v5.2.0"))
+		case "/api/v2/torrents/categories":
+			_, _ = w.Write([]byte(`{"pt":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cli, err := NewClient(Config{
+		Enabled: true,
+		BaseURL: srv.URL,
+		APIKey:  "qbt_testkey123456",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ver, cats, err := cli.TestConnection(context.Background())
+	if err != nil {
+		t.Fatalf("TestConnection with API key: %v", err)
+	}
+	if ver != "v5.2.0" || len(cats) != 1 || loginCalled.Load() != 0 {
+		t.Fatalf("unexpected api key auth behavior: ver=%q cats=%v logins=%d", ver, cats, loginCalled.Load())
+	}
+}
