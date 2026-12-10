@@ -11,8 +11,10 @@ import (
 
 	"github.com/qingzhou-dev/qingzhou-dock/internal/config"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/discovery"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/downloader"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/probe"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/qbittorrent"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/repository"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/scraper"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/server"
@@ -62,12 +64,21 @@ func main() {
 	taskMgr.Start(ctx)
 	defer taskMgr.Stop()
 
+	qbClient, err := qbittorrent.NewClient(qbittorrent.Config{})
+	if err != nil {
+		log.Fatalf("init qbittorrent client: %v", err)
+	}
+	dlMgr := downloader.NewManager(store, qbClient, taskMgr)
+	dlMgr.Start(ctx)
+	defer dlMgr.Stop()
+
 	if _, err := taskMgr.StartWatcher(ctx); err != nil {
 		log.Printf("warning: fsnotify watcher failed to start: %v", err)
 	}
 
 	srv := server.New(store, taskMgr, tmdbClient, imgCache, cfg.JWTSecret, cfg.DataDir)
 	srv.SetMetaTube(mtClient)
+	srv.SetDownloader(dlMgr)
 	if cfg.DiscoveryPort > 0 {
 		if dAddr, dErr := discovery.StartUDPResponder(ctx, cfg.DiscoveryPort, cfg.Port, func(c context.Context) bool {
 			n, err := store.CountUsers(c)

@@ -303,4 +303,57 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_category ON audit_logs(category, action);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS rss_feeds (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	url TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	library_id INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+	qb_category TEXT NOT NULL DEFAULT '',
+	qb_save_path TEXT NOT NULL DEFAULT '',
+	qb_tags TEXT NOT NULL DEFAULT 'qingzhou',
+	qb_paused INTEGER NOT NULL DEFAULT 0,
+	include_keywords TEXT NOT NULL DEFAULT '',
+	exclude_keywords TEXT NOT NULL DEFAULT '',
+	proxy_url TEXT NOT NULL DEFAULT '',
+	user_agent TEXT NOT NULL DEFAULT '',
+	poll_interval_min INTEGER NOT NULL DEFAULT 5,
+	skip_initial INTEGER NOT NULL DEFAULT 0,
+	initial_synced INTEGER NOT NULL DEFAULT 0,
+	last_polled_at DATETIME,
+	last_error TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS download_jobs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	feed_id INTEGER REFERENCES rss_feeds(id) ON DELETE SET NULL,
+	library_id INTEGER REFERENCES libraries(id) ON DELETE SET NULL,
+	item_guid TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL,
+	torrent_url TEXT NOT NULL DEFAULT '',
+	torrent_hash TEXT NOT NULL DEFAULT '',
+	qb_category TEXT NOT NULL DEFAULT '',
+	qb_tags TEXT NOT NULL DEFAULT '',
+	save_path TEXT NOT NULL DEFAULT '',
+	total_size INTEGER NOT NULL DEFAULT 0,
+	progress REAL NOT NULL DEFAULT 0,
+	dl_speed INTEGER NOT NULL DEFAULT 0,
+	up_speed INTEGER NOT NULL DEFAULT 0,
+	eta_sec INTEGER NOT NULL DEFAULT 0,
+	qb_state TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'downloading', 'completed', 'scanned', 'skipped', 'failed')),
+	error_message TEXT NOT NULL DEFAULT '',
+	scan_task_id INTEGER,
+	completed_at DATETIME,
+	scanned_at DATETIME,
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_download_jobs_feed_guid ON download_jobs(feed_id, item_guid);
+CREATE INDEX IF NOT EXISTS idx_download_jobs_hash ON download_jobs(torrent_hash);
+CREATE INDEX IF NOT EXISTS idx_download_jobs_status ON download_jobs(status, created_at DESC);
 `

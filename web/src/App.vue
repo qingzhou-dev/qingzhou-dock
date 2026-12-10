@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import { DataBoard, FolderOpened, Search, User, Setting, SwitchButton, Document } from '@element-plus/icons-vue'
+import { DataBoard, FolderOpened, Search, User, Setting, SwitchButton, Document, Download } from '@element-plus/icons-vue'
 import { setToken } from './api/client'
 
 const route = useRoute()
@@ -38,6 +38,10 @@ function logout() {
           <el-menu-item index="/libraries">
             <el-icon><FolderOpened /></el-icon>
             <span>挂载与媒体库</span>
+          </el-menu-item>
+          <el-menu-item index="/downloads">
+            <el-icon><Download /></el-icon>
+            <span>RSS 与下载</span>
           </el-menu-item>
           <el-menu-item index="/media">
             <el-icon><Search /></el-icon>

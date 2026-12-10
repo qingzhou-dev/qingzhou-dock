@@ -177,7 +177,7 @@ func (c *TMDBClient) UpdateConfig(cfg TMDBConfig) error {
 		cfg.RequestTimeout = 20 * time.Second
 	}
 
-	hc, err := buildHTTPClient(cfg.ProxyURL, cfg.RequestTimeout)
+	hc, err := BuildHTTPClient(cfg.ProxyURL, cfg.RequestTimeout)
 	if err != nil {
 		return err
 	}
@@ -805,7 +805,8 @@ func (c *TMDBClient) waitRateLimit(ctx context.Context) error {
 	}
 }
 
-func buildHTTPClient(proxyRaw string, timeout time.Duration) (*http.Client, error) {
+// BuildHTTPClient creates an HTTP client supporting HTTP(S) and SOCKS5 proxies.
+func BuildHTTPClient(proxyRaw string, timeout time.Duration) (*http.Client, error) {
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{

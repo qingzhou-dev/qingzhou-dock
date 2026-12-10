@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	webembed "github.com/qingzhou-dev/qingzhou-dock"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/auth"
+	"github.com/qingzhou-dev/qingzhou-dock/internal/downloader"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/image"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/isoimg"
 	"github.com/qingzhou-dev/qingzhou-dock/internal/model"
@@ -35,6 +36,7 @@ type Server struct {
 	tasks        *task.Manager
 	tmdb         *scraper.TMDBClient
 	metatube     *scraper.MetaTubeClient
+	downloads    *downloader.Manager
 	imgCache     *imagecache.Cache
 	sysCollector *sysinfo.Collector
 	traffic      *TrafficTracker
@@ -82,6 +84,11 @@ func parseCORSOrigins(raw string) map[string]bool {
 // SetMetaTube attaches the embedded MetaTube engine for admin search and image preview.
 func (s *Server) SetMetaTube(mt *scraper.MetaTubeClient) {
 	s.metatube = mt
+}
+
+// SetDownloader attaches the RSS & qBittorrent integration manager.
+func (s *Server) SetDownloader(dl *downloader.Manager) {
+	s.downloads = dl
 }
 
 func (s *Server) Handler() http.Handler {
@@ -188,6 +195,22 @@ func (s *Server) buildRouter() chi.Router {
 			r.Put("/api/v1/admin/settings", s.handleAdminUpdateSettings)
 			r.Post("/api/v1/admin/settings/test-tmdb", s.handleAdminTestTMDB)
 			r.Post("/api/v1/admin/settings/test-metatube", s.handleAdminTestMetaTube)
+			r.Post("/api/v1/admin/settings/test-qb", s.handleAdminTestQB)
+
+			r.Get("/api/v1/admin/rss/feeds", s.handleAdminListRSSFeeds)
+			r.Post("/api/v1/admin/rss/feeds", s.handleAdminCreateRSSFeed)
+			r.Put("/api/v1/admin/rss/feeds/{id}", s.handleAdminUpdateRSSFeed)
+			r.Delete("/api/v1/admin/rss/feeds/{id}", s.handleAdminDeleteRSSFeed)
+			r.Post("/api/v1/admin/rss/feeds/{id}/poll", s.handleAdminPollRSSFeed)
+
+			r.Get("/api/v1/admin/downloads/overview", s.handleAdminDownloadsOverview)
+			r.Post("/api/v1/admin/downloads/sync", s.handleAdminSyncDownloads)
+			r.Post("/api/v1/admin/downloads/add", s.handleAdminAddDownload)
+			r.Post("/api/v1/admin/downloads/torrents/pause", s.handleAdminPauseTorrents)
+			r.Post("/api/v1/admin/downloads/torrents/resume", s.handleAdminResumeTorrents)
+			r.Post("/api/v1/admin/downloads/torrents/delete", s.handleAdminDeleteTorrents)
+			r.Post("/api/v1/admin/downloads/jobs/{id}/scan", s.handleAdminScanDownloadJob)
+			r.Delete("/api/v1/admin/downloads/jobs/{id}", s.handleAdminDeleteDownloadJob)
 
 			r.Get("/api/v1/admin/tasks", s.handleAdminListTasks)
 			r.Get("/api/v1/admin/tasks/{id}/logs", s.handleAdminListTaskLogs)

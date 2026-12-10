@@ -353,6 +353,87 @@ export interface BrowseMountResponse {
   entries: DirEntry[]
 }
 
+export interface RSSFeed {
+  id: number
+  name: string
+  url: string
+  enabled: boolean
+  library_id?: number
+  qb_category: string
+  qb_save_path: string
+  qb_tags: string
+  qb_paused: boolean
+  include_keywords: string
+  exclude_keywords: string
+  proxy_url: string
+  user_agent: string
+  poll_interval_min: number
+  skip_initial: boolean
+  initial_synced: boolean
+  last_polled_at?: string
+  last_error: string
+  created_at: string
+  updated_at: string
+}
+
+export type DownloadStatus = 'queued' | 'downloading' | 'completed' | 'scanned' | 'skipped' | 'failed'
+
+export interface DownloadJob {
+  id: number
+  feed_id?: number
+  library_id?: number
+  item_guid: string
+  title: string
+  torrent_hash: string
+  qb_category: string
+  qb_tags: string
+  save_path: string
+  total_size: number
+  progress: number
+  dl_speed: number
+  up_speed: number
+  eta_sec: number
+  qb_state: string
+  status: DownloadStatus
+  error_message: string
+  scan_task_id?: number
+  completed_at?: string
+  scanned_at?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface LiveTorrent {
+  hash: string
+  name: string
+  size: number
+  progress: number
+  dlspeed: number
+  upspeed: number
+  eta: number
+  state: string
+  category: string
+  tags: string
+  save_path: string
+  content_path?: string
+  amount_left?: number
+  added_on?: number
+  completion_on?: number
+  job_id?: number
+  feed_id?: number
+  library_id?: number
+  job_status?: DownloadStatus
+  scan_task_id?: number
+}
+
+export interface DownloadsOverview {
+  qb_configured: boolean
+  qb_error: string
+  torrents: LiveTorrent[]
+  jobs: DownloadJob[]
+  total_jobs: number
+}
+
 export function imageUrl(path: string, size: 'thumb' | 'medium' | 'orig' = 'thumb'): string {
   if (!path) return ''
   return `/api/v1/images/${path}?size=${size}`
@@ -565,4 +646,82 @@ export const api = {
   },
   clearMetaTubeLogs: () =>
     request<{ cleared: boolean }>('/api/v1/admin/metatube/logs', { method: 'DELETE' }),
+
+  testQB: () => request<{ ok: boolean; version: string; categories: string[] }>('/api/v1/admin/settings/test-qb', { method: 'POST' }),
+  listRSSFeeds: () => request<RSSFeed[]>('/api/v1/admin/rss/feeds'),
+  createRSSFeed: (payload: Partial<RSSFeed>) =>
+    request<RSSFeed>('/api/v1/admin/rss/feeds', { method: 'POST', body: JSON.stringify(payload) }),
+  updateRSSFeed: (id: number, payload: Partial<RSSFeed>) =>
+    request<RSSFeed>(`/api/v1/admin/rss/feeds/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteRSSFeed: (id: number) =>
+    request<{ deleted: boolean }>(`/api/v1/admin/rss/feeds/${id}`, { method: 'DELETE' }),
+  pollRSSFeed: (id: number) =>
+    request<{ feed_id: number; fetched: number; queued: number; skipped: number; failed: number }>(
+      `/api/v1/admin/rss/feeds/${id}/poll`,
+      { method: 'POST' },
+    ),
+
+  getDownloadsOverview: (params: { feed_id?: number; status?: string; limit?: number; offset?: number } = {}) => {
+    const qs = new URLSearchParams()
+    if (params.feed_id) qs.set('feed_id', String(params.feed_id))
+    if (params.status) qs.set('status', params.status)
+    if (params.limit) qs.set('limit', String(params.limit))
+    if (params.offset) qs.set('offset', String(params.offset))
+    const q = qs.toString()
+    return request<DownloadsOverview>(`/api/v1/admin/downloads/overview${q ? `?${q}` : ''}`)
+  },
+  syncDownloads: () => request<DownloadsOverview>('/api/v1/admin/downloads/sync', { method: 'POST' }),
+  addManualDownload: async (payload: {
+    url?: string
+    title?: string
+    file?: File | null
+    library_id?: number
+    category?: string
+    save_path?: string
+    tags?: string
+    paused?: boolean
+  }): Promise<DownloadJob> => {
+    if (payload.file) {
+      const fd = new FormData()
+      fd.append('file', payload.file)
+      if (payload.title) fd.append('title', payload.title)
+      if (payload.library_id) fd.append('library_id', String(payload.library_id))
+      if (payload.category) fd.append('category', payload.category)
+      if (payload.save_path) fd.append('save_path', payload.save_path)
+      if (payload.tags) fd.append('tags', payload.tags)
+      if (payload.paused) fd.append('paused', 'true')
+      const tok = getToken()
+      const resp = await fetch('/api/v1/admin/downloads/add', {
+        method: 'POST',
+        headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+        body: fd,
+      })
+      const data = await resp.json()
+      if (!resp.ok) throw new Error(data?.error || `请求失败（HTTP ${resp.status}）`)
+      return data as DownloadJob
+    }
+    return request<DownloadJob>('/api/v1/admin/downloads/add', {
+      method: 'POST',
+      body: JSON.stringify({
+        url: payload.url || '',
+        title: payload.title || '',
+        library_id: payload.library_id,
+        category: payload.category || '',
+        save_path: payload.save_path || '',
+        tags: payload.tags || '',
+        paused: Boolean(payload.paused),
+      }),
+    })
+  },
+  pauseTorrents: (hashes: string[]) =>
+    request<{ ok: boolean }>('/api/v1/admin/downloads/torrents/pause', { method: 'POST', body: JSON.stringify({ hashes }) }),
+  resumeTorrents: (hashes: string[]) =>
+    request<{ ok: boolean }>('/api/v1/admin/downloads/torrents/resume', { method: 'POST', body: JSON.stringify({ hashes }) }),
+  deleteTorrents: (hashes: string[], deleteFiles = false) =>
+    request<{ ok: boolean }>('/api/v1/admin/downloads/torrents/delete', {
+      method: 'POST',
+      body: JSON.stringify({ hashes, delete_files: deleteFiles }),
+    }),
+  scanDownloadJob: (id: number) => request<ScanTask>(`/api/v1/admin/downloads/jobs/${id}/scan`, { method: 'POST' }),
+  deleteDownloadJob: (id: number) => request<{ deleted: boolean }>(`/api/v1/admin/downloads/jobs/${id}`, { method: 'DELETE' }),
 }

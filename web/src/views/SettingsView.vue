@@ -16,14 +16,25 @@ const form = ref({
   metatube_enabled: true,
   metatube_proxy_url: '',
   watched_threshold: '0.90',
+  qb_enabled: false,
+  qb_url: '',
+  qb_username: '',
+  qb_password: '',
+  qb_default_save_path: '',
+  qb_poll_interval_sec: '10',
 })
 
 const keyConfigured = ref(false)
 const keyHint = ref('')
 const editingKey = ref(false)
+const qbPassConfigured = ref(false)
+const qbPassHint = ref('')
+const editingQBPass = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const testingMT = ref(false)
+const testingQB = ref(false)
+const qbTestResult = ref<{ version: string; categories: string[] } | null>(null)
 const testMTQuery = ref('SONE-979')
 const mtTestSummary = ref<{
   ok: boolean
@@ -39,6 +50,9 @@ function applySettingsResponse(s: Record<string, string>) {
   keyConfigured.value = s.tmdb_api_key_configured === 'true'
   keyHint.value = s.tmdb_api_key_hint || ''
   editingKey.value = !keyConfigured.value
+  qbPassConfigured.value = s.qb_password_configured === 'true'
+  qbPassHint.value = s.qb_password_hint || ''
+  editingQBPass.value = !qbPassConfigured.value
   form.value = {
     tmdb_api_key: '', // never store raw secret in browser state
     tmdb_proxy_url: s.tmdb_proxy_url || '',
@@ -48,6 +62,12 @@ function applySettingsResponse(s: Record<string, string>) {
     metatube_enabled: s.metatube_enabled !== 'false',
     metatube_proxy_url: s.metatube_proxy_url || '',
     watched_threshold: s.watched_threshold || '0.90',
+    qb_enabled: s.qb_enabled === 'true',
+    qb_url: s.qb_url || '',
+    qb_username: s.qb_username || '',
+    qb_password: '',
+    qb_default_save_path: s.qb_default_save_path || '',
+    qb_poll_interval_sec: s.qb_poll_interval_sec || '10',
   }
 }
 
@@ -71,17 +91,52 @@ async function save() {
       metatube_enabled: form.value.metatube_enabled ? 'true' : 'false',
       metatube_proxy_url: form.value.metatube_proxy_url,
       watched_threshold: form.value.watched_threshold,
+      qb_enabled: form.value.qb_enabled ? 'true' : 'false',
+      qb_url: form.value.qb_url.trim(),
+      qb_username: form.value.qb_username.trim(),
+      qb_default_save_path: form.value.qb_default_save_path.trim(),
+      qb_poll_interval_sec: String(form.value.qb_poll_interval_sec || '10').trim(),
     }
     if (form.value.tmdb_api_key.trim()) {
       payload.tmdb_api_key = form.value.tmdb_api_key.trim()
     }
+    if (form.value.qb_password) {
+      payload.qb_password = form.value.qb_password
+    }
     const res = await api.updateSettings(payload)
     applySettingsResponse(res)
-    ElMessage.success('配置已保存并热加载到刮削引擎')
+    ElMessage.success('配置已保存并热加载')
   } catch (e: any) {
     ElMessage.error(e.message)
   } finally {
     saving.value = false
+  }
+}
+
+async function clearQBPassword() {
+  saving.value = true
+  try {
+    const res = await api.updateSettings({ clear_qb_password: 'true' })
+    applySettingsResponse(res)
+    ElMessage.success('已清除保存的 qBittorrent 密码')
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function testQB() {
+  testingQB.value = true
+  qbTestResult.value = null
+  try {
+    const res = await api.testQB()
+    qbTestResult.value = { version: res.version, categories: res.categories || [] }
+    ElMessage.success(`qBittorrent 连通成功！版本 ${res.version}`)
+  } catch (e: any) {
+    ElMessage.error(`qBittorrent 测试失败：${e.message}`)
+  } finally {
+    testingQB.value = false
   }
 }
 
@@ -243,9 +298,73 @@ async function testMetaTube() {
           </div>
         </el-form-item>
 
+        <el-divider content-position="left">qBittorrent 下载器联动配置（PT RSS 订阅与自动入库）</el-divider>
+
+        <el-form-item label="启用 qBittorrent 下载联动">
+          <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <el-switch v-model="form.qb_enabled" active-text="启用自动推种、下载进度监听与完成后自动扫库" />
+          </div>
+        </el-form-item>
+
+        <el-row :gutter="14">
+          <el-col :xs="24" :md="16">
+            <el-form-item label="qBittorrent WebUI 地址">
+              <el-input v-model="form.qb_url" placeholder="例如：http://127.0.0.1:8080 或 http://qbittorrent:8080" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :md="8">
+            <el-form-item label="状态轮询间隔（秒，5 ~ 300）">
+              <el-input v-model="form.qb_poll_interval_sec" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-row :gutter="14">
+          <el-col :xs="24" :md="10">
+            <el-form-item label="WebUI 用户名（免密网段可留空）">
+              <el-input v-model="form.qb_username" placeholder="admin" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :md="14">
+            <el-form-item label="WebUI 密码">
+              <div v-if="qbPassConfigured && !editingQBPass" style="display: flex; gap: 8px; width: 100%; align-items: center;">
+                <el-input :model-value="qbPassHint" readonly class="mono">
+                  <template #prefix>
+                    <el-tag type="success" size="small" effect="dark" style="margin-right: 6px;">已配置</el-tag>
+                  </template>
+                </el-input>
+                <el-button :icon="Edit" @click="editingQBPass = true">更换密码</el-button>
+                <el-button type="danger" text bg :icon="Delete" @click="clearQBPassword">清除</el-button>
+              </div>
+              <div v-else style="display: flex; gap: 8px; width: 100%; align-items: center;">
+                <el-input
+                  v-model="form.qb_password"
+                  type="password"
+                  show-password
+                  :placeholder="qbPassConfigured ? '输入新密码后点击下方「保存配置」覆盖原密码' : 'WebUI 登录密码（免密网段可留空）'"
+                />
+                <el-button v-if="qbPassConfigured" @click="editingQBPass = false; form.qb_password = ''">取消</el-button>
+              </div>
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-form-item label="默认下载保存路径（可选，不填则使用 qBittorrent 分类默认路径）">
+          <el-input v-model="form.qb_default_save_path" placeholder="例如：/downloads（填 qBittorrent 视角内的路径）" />
+        </el-form-item>
+
+        <div v-if="qbTestResult" class="sub-box" style="margin-bottom: 12px; padding: 10px 12px;">
+          <div style="font-size: 13px;">
+            qBittorrent 版本：<strong class="mono">{{ qbTestResult.version }}</strong>，
+            已有分类：<span class="mono">{{ qbTestResult.categories.length ? qbTestResult.categories.join(', ') : '(暂无分类)' }}</span>
+          </div>
+        </div>
+
         <div style="display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap;">
           <el-button type="primary" native-type="submit" :loading="saving" :icon="Check">保存配置</el-button>
           <el-button :loading="testing" :icon="Connection" @click="testTMDB">测试 TMDB 连通性</el-button>
+          <el-button :loading="testingQB" :icon="Connection" @click="testQB">测试 qBittorrent 连通性</el-button>
+          <el-button @click="router.push('/downloads')">打开 RSS 与下载管理</el-button>
         </div>
       </el-form>
     </el-card>

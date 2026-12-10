@@ -721,11 +721,16 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	toSave := make(map[string]string)
 	for k, v := range req {
 		switch k {
-		case "tmdb_api_key_configured", "tmdb_api_key_hint", "clear_tmdb_api_key":
+		case "tmdb_api_key_configured", "tmdb_api_key_hint", "clear_tmdb_api_key",
+			"qb_password_configured", "qb_password_hint", "clear_qb_password":
 			continue
 		case "tmdb_api_key":
 			if strings.TrimSpace(v) != "" {
 				toSave[k] = strings.TrimSpace(v)
+			}
+		case "qb_password":
+			if v != "" {
+				toSave[k] = v
 			}
 		case "tmdb_api_base_url":
 			toSave[k] = scraper.NormalizeTMDBAPIBase(v)
@@ -735,6 +740,9 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	}
 	if req["clear_tmdb_api_key"] == "true" {
 		toSave["tmdb_api_key"] = ""
+	}
+	if req["clear_qb_password"] == "true" {
+		toSave["qb_password"] = ""
 	}
 
 	if len(toSave) > 0 {
@@ -747,6 +755,13 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 		s.recordAudit(r, nil, "settings", "settings.update", "settings", "", "failed", err.Error())
 		writeError(w, http.StatusBadRequest, "TMDB 或代理配置无效："+err.Error())
 		return
+	}
+	if s.downloads != nil {
+		if err := s.downloads.ReloadConfig(r.Context()); err != nil {
+			s.recordAudit(r, nil, "settings", "settings.update", "settings", "", "failed", err.Error())
+			writeError(w, http.StatusBadRequest, "qBittorrent 配置无效："+err.Error())
+			return
+		}
 	}
 	changedKeys := make([]string, 0, len(toSave))
 	for k := range toSave {
@@ -763,9 +778,9 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 }
 
 func sanitizeSettingsForResponse(raw map[string]string) map[string]string {
-	out := make(map[string]string, len(raw)+2)
+	out := make(map[string]string, len(raw)+4)
 	for k, v := range raw {
-		if k == "tmdb_api_key" {
+		if k == "tmdb_api_key" || k == "qb_password" {
 			continue
 		}
 		if k == "tmdb_api_base_url" {
@@ -781,6 +796,20 @@ func sanitizeSettingsForResponse(raw map[string]string) map[string]string {
 	} else {
 		out["tmdb_api_key_configured"] = "false"
 		out["tmdb_api_key_hint"] = ""
+	}
+	qbPass := raw["qb_password"]
+	if qbPass != "" {
+		out["qb_password_configured"] = "true"
+		out["qb_password_hint"] = maskSecret(qbPass)
+	} else {
+		out["qb_password_configured"] = "false"
+		out["qb_password_hint"] = ""
+	}
+	if strings.TrimSpace(out["qb_enabled"]) == "" {
+		out["qb_enabled"] = "false"
+	}
+	if strings.TrimSpace(out["qb_poll_interval_sec"]) == "" {
+		out["qb_poll_interval_sec"] = "10"
 	}
 	if strings.TrimSpace(out["tmdb_include_adult"]) == "" {
 		out["tmdb_include_adult"] = "false"

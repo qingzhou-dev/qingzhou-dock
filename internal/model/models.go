@@ -295,3 +295,63 @@ type AuditLog struct {
 	IP         string    `json:"ip"`
 	CreatedAt  time.Time `json:"created_at"`
 }
+
+type DownloadStatus string
+
+const (
+	DownloadQueued      DownloadStatus = "queued"
+	DownloadDownloading DownloadStatus = "downloading"
+	DownloadCompleted   DownloadStatus = "completed"
+	DownloadScanned     DownloadStatus = "scanned"
+	DownloadSkipped     DownloadStatus = "skipped"
+	DownloadFailed      DownloadStatus = "failed"
+)
+
+type RSSFeed struct {
+	ID              int64      `json:"id"`
+	Name            string     `json:"name"`
+	URL             string     `json:"url"`
+	Enabled         bool       `json:"enabled"`
+	LibraryID       *int64     `json:"library_id,omitempty"`
+	QBCategory      string     `json:"qb_category"`
+	QBSavePath      string     `json:"qb_save_path"`
+	QBTags          string     `json:"qb_tags"`
+	QBPaused        bool       `json:"qb_paused"`
+	IncludeKeywords string     `json:"include_keywords"`
+	ExcludeKeywords string     `json:"exclude_keywords"`
+	ProxyURL        string     `json:"proxy_url"`
+	UserAgent       string     `json:"user_agent"`
+	PollIntervalMin int        `json:"poll_interval_min"`
+	SkipInitial     bool       `json:"skip_initial"`
+	InitialSynced   bool       `json:"initial_synced"`
+	LastPolledAt    *time.Time `json:"last_polled_at,omitempty"`
+	LastError       string     `json:"last_error"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+type DownloadJob struct {
+	ID           int64          `json:"id"`
+	FeedID       *int64         `json:"feed_id,omitempty"`
+	LibraryID    *int64         `json:"library_id,omitempty"`
+	ItemGUID     string         `json:"item_guid"`
+	Title        string         `json:"title"`
+	TorrentURL   string         `json:"-"`
+	TorrentHash  string         `json:"torrent_hash"`
+	QBCategory   string         `json:"qb_category"`
+	QBTags       string         `json:"qb_tags"`
+	SavePath     string         `json:"save_path"`
+	TotalSize    int64          `json:"total_size"`
+	Progress     float64        `json:"progress"`
+	DlSpeed      int64          `json:"dl_speed"`
+	UpSpeed      int64          `json:"up_speed"`
+	EtaSec       int64          `json:"eta_sec"`
+	QBState      string         `json:"qb_state"`
+	Status       DownloadStatus `json:"status"`
+	ErrorMessage string         `json:"error_message"`
+	ScanTaskID   *int64         `json:"scan_task_id,omitempty"`
+	CompletedAt  *time.Time     `json:"completed_at,omitempty"`
+	ScannedAt    *time.Time     `json:"scanned_at,omitempty"`
+	CreatedAt    time.Time      `json:"created_at"`
+	UpdatedAt    time.Time      `json:"updated_at"`
+}
