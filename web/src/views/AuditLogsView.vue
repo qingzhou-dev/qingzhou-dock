@@ -48,6 +48,8 @@ const categoryOptions = [
   { value: 'media', label: '媒体刮削' },
   { value: 'rbac', label: '角色与用户' },
   { value: 'settings', label: '系统设置' },
+  { value: 'rss', label: 'PT RSS 订阅' },
+  { value: 'download', label: '下载联动' },
   { value: 'stream', label: '播放授权' },
 ]
 
@@ -58,6 +60,8 @@ const categoryLabelMap: Record<string, string> = {
   media: '媒体刮削',
   rbac: '角色与用户',
   settings: '系统设置',
+  rss: 'PT RSS 订阅',
+  download: '下载联动',
   stream: '播放授权',
 }
 
@@ -88,6 +92,17 @@ const actionLabelMap: Record<string, string> = {
   'settings.update': '更新系统设置',
   'settings.test_tmdb': '测试 TMDB 连通性',
   'settings.test_metatube': '测试 MetaTube 连通性',
+  'settings.test_qb': '测试 qBittorrent 连通性',
+  'rss.create': '创建 RSS 订阅',
+  'rss.update': '更新 RSS 订阅',
+  'rss.delete': '删除 RSS 订阅',
+  'rss.poll': '拉取 RSS 订阅',
+  'download.add': '推送下载任务',
+  'download.scan': '触发下载入库扫库',
+  'download.delete_job': '删除下载记录',
+  'torrent.pause': '暂停 qB 种子',
+  'torrent.resume': '继续 qB 种子',
+  'torrent.delete': '移除 qB 种子',
   'metatube.logs.clear': '清空 MetaTube 日志',
   'audit.purge': '清理历史审计日志',
 }
@@ -108,6 +123,9 @@ const targetTypeMap: Record<string, string> = {
   mount: '存储挂载',
   media_item: '媒体条目',
   role: '角色',
+  rss_feed: 'RSS 订阅',
+  download_job: '下载任务',
+  qb_torrent: 'qB 种子',
   settings: '系统设置',
   audit_logs: '审计日志',
   metatube_logs: 'MetaTube 日志',

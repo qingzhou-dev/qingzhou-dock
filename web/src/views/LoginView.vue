@@ -5,7 +5,7 @@ import { api, setToken } from '../api/client'
 
 const router = useRouter()
 const needsSetup = ref(false)
-const username = ref('admin')
+const username = ref('')
 const password = ref('')
 const error = ref('')
 const loading = ref(false)

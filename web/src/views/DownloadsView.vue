@@ -73,6 +73,35 @@ const feedNameMap = computed(() => {
   return m
 })
 
+const dlStats = computed(() => {
+  const torrents = overview.value.torrents
+  let activeDl = 0
+  let completed = 0
+  let totalDlSpeed = 0
+  let totalUpSpeed = 0
+  for (const t of torrents) {
+    totalDlSpeed += t.dlspeed || 0
+    totalUpSpeed += t.upspeed || 0
+    if ((t.progress || 0) >= 0.9999) {
+      completed++
+    } else if (t.state === 'downloading' || t.state === 'forcedDL' || t.state === 'metaDL') {
+      activeDl++
+    }
+  }
+  const enabledFeeds = feeds.value.filter((f) => f.enabled).length
+  const scannedJobs = overview.value.jobs.filter((j) => j.status === 'scanned').length
+  return {
+    activeDl,
+    completed,
+    totalDlSpeed,
+    totalUpSpeed,
+    enabledFeeds,
+    totalFeeds: feeds.value.length,
+    scannedJobs,
+    totalJobs: overview.value.total_jobs,
+  }
+})
+
 // Feed dialog
 const feedDialogVisible = ref(false)
 const savingFeed = ref(false)
@@ -546,22 +575,89 @@ function isPausedState(state: string): boolean {
         <h2>PT RSS 订阅与 qBittorrent 联动</h2>
         <p>监听 PT 收藏夹 RSS 自动推送 qBittorrent 下载，实时监控进度并在完成后自动触发媒体库扫库</p>
       </div>
-      <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-        <el-switch v-model="autoRefresh" active-text="自动刷新 (5s)" />
-        <el-button :loading="syncing" :icon="Refresh" @click="syncNow">同步 qB 状态</el-button>
-        <el-button type="primary" :icon="Plus" @click="openManualAdd">推送磁力 / 种子</el-button>
+      <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+        <el-tag
+          :type="!overview.qb_configured ? 'warning' : overview.qb_error ? 'danger' : 'success'"
+          effect="dark"
+          round
+          style="cursor: pointer;"
+          @click="activeTab = 'config'"
+        >
+          {{ !overview.qb_configured ? '○ 未配置 qBittorrent' : overview.qb_error ? '● qBittorrent 异常' : '● qBittorrent 已连接' }}
+        </el-tag>
+        <el-switch v-model="autoRefresh" active-text="5s 自动刷新" />
+        <el-button size="small" :loading="syncing" :icon="Refresh" @click="syncNow">同步状态</el-button>
+        <el-button size="small" type="primary" :icon="Plus" @click="openManualAdd">推送磁力 / 种子</el-button>
       </div>
     </div>
+
+    <!-- Top 4 KPI Cards (matching DashboardView) -->
+    <el-row :gutter="16" style="margin-bottom: 16px;">
+      <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
+        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span class="muted">正在下载</span>
+            <el-tag size="small" type="primary" effect="plain">活跃</el-tag>
+          </div>
+          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 6px;">
+            {{ dlStats.activeDl }}
+            <span class="muted" style="font-size: 13px; font-weight: 400;">/ {{ overview.torrents.length }} 任务</span>
+          </div>
+          <div class="muted">下行速率：↓ {{ formatSpeed(dlStats.totalDlSpeed) }}</div>
+        </el-card>
+      </el-col>
+
+      <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
+        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span class="muted">做种 / 已完成</span>
+            <el-tag size="small" type="success" effect="plain">PT 保种</el-tag>
+          </div>
+          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 6px;">
+            {{ dlStats.completed }}
+          </div>
+          <div class="muted">上行速率：↑ {{ formatSpeed(dlStats.totalUpSpeed) }}</div>
+        </el-card>
+      </el-col>
+
+      <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
+        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span class="muted">PT RSS 订阅</span>
+            <el-tag size="small" effect="plain">自动监听</el-tag>
+          </div>
+          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 6px;">
+            {{ dlStats.enabledFeeds }}
+            <span class="muted" style="font-size: 13px; font-weight: 400;">/ {{ dlStats.totalFeeds }} 已启用</span>
+          </div>
+          <div class="muted">命中收藏自动推种下载</div>
+        </el-card>
+      </el-col>
+
+      <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
+        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span class="muted">自动入库统计</span>
+            <el-tag size="small" type="info" effect="plain">历史</el-tag>
+          </div>
+          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 6px;">
+            {{ dlStats.scannedJobs }}
+            <span class="muted" style="font-size: 13px; font-weight: 400;">/ {{ dlStats.totalJobs }} 记录</span>
+          </div>
+          <div class="muted">下载完成后自动触发扫库</div>
+        </el-card>
+      </el-col>
+    </el-row>
 
     <el-alert
       v-if="!overview.qb_configured"
       type="warning"
       show-icon
       :closable="false"
-      style="margin-bottom: 14px;"
+      style="margin-bottom: 16px; border-radius: 10px;"
     >
       <template #title>
-        尚未启用或配置 qBittorrent 连接，请切换到右侧
+        尚未启用或配置 qBittorrent 连接，请切换到
         <el-link type="primary" @click="activeTab = 'config'">下载器配置</el-link>
         标签页填写 WebUI 地址与 API Key（或账号密码）。
       </template>
@@ -572,14 +668,15 @@ function isPausedState(state: string): boolean {
       type="error"
       show-icon
       :closable="false"
-      style="margin-bottom: 14px;"
+      style="margin-bottom: 16px; border-radius: 10px;"
       :title="`连接 qBittorrent 失败：${overview.qb_error}`"
     />
 
-    <el-tabs v-model="activeTab" type="border-card" @tab-change="loadAll(true)">
+    <el-card class="section-card">
+      <el-tabs v-model="activeTab" @tab-change="loadAll(true)">
       <!-- Tab 1: Live qBittorrent Torrents -->
       <el-tab-pane name="live" :label="`实时下载队列 (${overview.torrents.length})`">
-        <el-table v-loading="loading" :data="overview.torrents" stripe empty-text="qBittorrent 当前暂无任务">
+        <el-table v-loading="loading" :data="overview.torrents" empty-text="qBittorrent 当前暂无任务">
           <el-table-column label="名称" min-width="240">
             <template #default="{ row }">
               <div style="font-weight: 600; word-break: break-word;">{{ row.name }}</div>
@@ -597,6 +694,7 @@ function isPausedState(state: string): boolean {
             <template #default="{ row }">
               <el-progress
                 :percentage="Math.min(100, Math.round((row.progress || 0) * 100))"
+                :stroke-width="6"
                 :status="row.progress >= 0.9999 ? 'success' : undefined"
               />
             </template>
@@ -628,12 +726,14 @@ function isPausedState(state: string): boolean {
             </template>
           </el-table-column>
 
-          <el-table-column label="操作" width="175" fixed="right">
+          <el-table-column label="操作" width="185" align="right" fixed="right">
             <template #default="{ row }">
-              <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+              <div class="table-actions">
                 <el-button
                   v-if="isPausedState(row.state)"
                   size="small"
+                  text
+                  bg
                   :icon="VideoPlay"
                   title="继续"
                   @click="resumeTorrent(row)"
@@ -641,6 +741,8 @@ function isPausedState(state: string): boolean {
                 <el-button
                   v-else
                   size="small"
+                  text
+                  bg
                   :icon="VideoPause"
                   title="暂停"
                   @click="pauseTorrent(row)"
@@ -649,12 +751,13 @@ function isPausedState(state: string): boolean {
                   v-if="row.job_id && row.library_id"
                   size="small"
                   type="success"
-                  plain
+                  text
+                  bg
                   @click="triggerJobScan(row.job_id)"
                 >
                   扫库
                 </el-button>
-                <el-button size="small" type="danger" plain :icon="Delete" title="移除" @click="removeTorrent(row)" />
+                <el-button size="small" type="danger" text bg :icon="Delete" title="移除" @click="removeTorrent(row)" />
               </div>
             </template>
           </el-table-column>
@@ -663,14 +766,14 @@ function isPausedState(state: string): boolean {
 
       <!-- Tab 2: PT RSS Subscriptions -->
       <el-tab-pane name="feeds" :label="`PT RSS 订阅 (${feeds.length})`">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+        <div class="sub-box" style="display: flex; justify-content: space-between; align-items: center; padding-bottom: 16px; flex-wrap: wrap; gap: 10px;">
           <span class="muted" style="font-size: 13px;">
-            提示：填入 PT 站的「收藏夹 RSS」链接后，只要你在站点点击收藏，服务端就会定时抓取并推给 qBittorrent 下载，下载完成自动扫库。
+            填入 PT 站的「收藏夹 RSS」链接后，只要你在站点点击收藏，服务端就会定时抓取并推给 qBittorrent 下载，下载完成自动扫库。
           </span>
-          <el-button type="primary" :icon="Plus" @click="openCreateFeed">新增 RSS 订阅</el-button>
+          <el-button type="primary" size="small" :icon="Plus" @click="openCreateFeed">新增 RSS 订阅</el-button>
         </div>
 
-        <el-table :data="feeds" stripe empty-text="暂无 RSS 订阅，点击右上角「新增 RSS 订阅」">
+        <el-table :data="feeds" empty-text="暂无 RSS 订阅，点击上方「新增 RSS 订阅」">
           <el-table-column label="启用" width="76">
             <template #default="{ row }">
               <el-switch :model-value="row.enabled" @change="(val: boolean) => toggleFeedEnabled(row, val)" />
@@ -704,20 +807,21 @@ function isPausedState(state: string): boolean {
               <el-tag v-else-if="row.last_polled_at" size="small" type="success" style="margin-top: 4px;">正常</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="230" fixed="right">
+          <el-table-column label="操作" width="215" align="right" fixed="right">
             <template #default="{ row }">
-              <div style="display: flex; gap: 6px;">
+              <div class="table-actions">
                 <el-button
                   size="small"
                   type="primary"
-                  plain
+                  text
+                  bg
                   :loading="pollingFeedID === row.id"
                   @click="pollFeedNow(row)"
                 >
                   立即拉取
                 </el-button>
-                <el-button size="small" :icon="Edit" @click="openEditFeed(row)">编辑</el-button>
-                <el-button size="small" type="danger" plain :icon="Delete" @click="removeFeed(row)" />
+                <el-button size="small" text bg :icon="Edit" @click="openEditFeed(row)">编辑</el-button>
+                <el-button size="small" type="danger" text bg :icon="Delete" @click="removeFeed(row)" />
               </div>
             </template>
           </el-table-column>
@@ -726,7 +830,7 @@ function isPausedState(state: string): boolean {
 
       <!-- Tab 3: Push & Auto-scan History -->
       <el-tab-pane name="jobs" :label="`推送与入库记录 (${overview.total_jobs})`">
-        <div style="display: flex; gap: 10px; align-items: center; margin-bottom: 12px;">
+        <div class="sub-box" style="display: flex; gap: 10px; align-items: center; padding-bottom: 16px;">
           <el-select v-model="jobStatusFilter" placeholder="按状态筛选" clearable style="width: 180px;" @change="loadAll(true)">
             <el-option label="已推种排队" value="queued" />
             <el-option label="下载中" value="downloading" />
@@ -738,7 +842,7 @@ function isPausedState(state: string): boolean {
           <el-button :icon="Refresh" @click="loadAll(true)">刷新记录</el-button>
         </div>
 
-        <el-table :data="overview.jobs" stripe empty-text="暂无推送记录">
+        <el-table :data="overview.jobs" empty-text="暂无推送记录">
           <el-table-column label="种子名称" min-width="260">
             <template #default="{ row }">
               <div style="font-weight: 600; word-break: break-word;">{{ row.title }}</div>
@@ -773,19 +877,20 @@ function isPausedState(state: string): boolean {
           <el-table-column label="创建时间" width="170">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="140" fixed="right">
+          <el-table-column label="操作" width="140" align="right" fixed="right">
             <template #default="{ row }">
-              <div style="display: flex; gap: 6px;">
+              <div class="table-actions">
                 <el-button
                   v-if="row.library_id && (row.status === 'completed' || row.status === 'scanned')"
                   size="small"
                   type="success"
-                  plain
+                  text
+                  bg
                   @click="triggerJobScan(row.id)"
                 >
                   扫库
                 </el-button>
-                <el-button size="small" type="danger" plain :icon="Delete" @click="removeJob(row)" />
+                <el-button size="small" type="danger" text bg :icon="Delete" @click="removeJob(row)" />
               </div>
             </template>
           </el-table-column>
@@ -794,31 +899,34 @@ function isPausedState(state: string): boolean {
 
       <!-- Tab 4: qBittorrent Connection Config -->
       <el-tab-pane name="config" label="下载器配置">
-        <div style="max-width: 740px;">
+        <div style="max-width: 760px;">
           <el-form label-position="top" @submit.prevent="saveQBConfig">
-            <el-form-item label="启用 qBittorrent 下载联动">
-              <el-switch v-model="qbForm.qb_enabled" active-text="启用自动推种、下载进度监听与完成后自动扫库" />
-            </el-form-item>
+            <div class="sub-box">
+              <el-form-item label="启用 qBittorrent 下载联动">
+                <el-switch v-model="qbForm.qb_enabled" active-text="启用自动推种、下载进度监听与完成后自动扫库" />
+              </el-form-item>
 
-            <el-row :gutter="14">
-              <el-col :xs="24" :md="16">
-                <el-form-item label="qBittorrent WebUI 地址">
-                  <el-input v-model="qbForm.qb_url" placeholder="例如：http://127.0.0.1:8080 或 http://qbittorrent:8080" />
-                </el-form-item>
-              </el-col>
-              <el-col :xs="24" :md="8">
-                <el-form-item label="状态轮询间隔（秒，5 ~ 300）">
-                  <el-input v-model="qbForm.qb_poll_interval_sec" />
-                </el-form-item>
-              </el-col>
-            </el-row>
+              <el-row :gutter="14">
+                <el-col :xs="24" :md="16">
+                  <el-form-item label="qBittorrent WebUI 地址">
+                    <el-input v-model="qbForm.qb_url" placeholder="例如：http://127.0.0.1:8080 或 http://qbittorrent:8080" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="8">
+                  <el-form-item label="状态轮询间隔（秒，5 ~ 300）">
+                    <el-input v-model="qbForm.qb_poll_interval_sec" />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </div>
 
-            <el-form-item label="WebUI 认证方式">
-              <el-radio-group v-model="qbForm.qb_auth_mode">
-                <el-radio-button value="api_key">API Key（推荐，qB v5.2+ 免账密）</el-radio-button>
-                <el-radio-button value="password">账号密码（兼容 qB v4.x ~ v5.1 / 白名单留空）</el-radio-button>
-              </el-radio-group>
-            </el-form-item>
+            <div class="sub-box">
+              <el-form-item label="WebUI 认证方式">
+                <el-radio-group v-model="qbForm.qb_auth_mode">
+                  <el-radio-button value="api_key">API Key（推荐，qB v5.2+ 免账密）</el-radio-button>
+                  <el-radio-button value="password">账号密码（兼容 qB v4.x ~ v5.1 / 白名单留空）</el-radio-button>
+                </el-radio-group>
+              </el-form-item>
 
             <el-form-item
               v-if="qbForm.qb_auth_mode === 'api_key'"
@@ -877,8 +985,9 @@ function isPausedState(state: string): boolean {
             <el-form-item label="默认下载保存路径（可选，不填则使用 qBittorrent 分类默认路径）">
               <el-input v-model="qbForm.qb_default_save_path" placeholder="例如：/downloads（填 qBittorrent 容器/主机视角内的路径）" />
             </el-form-item>
+            </div>
 
-            <div v-if="qbTestResult" class="sub-box" style="margin-bottom: 12px; padding: 10px 12px;">
+            <div v-if="qbTestResult" class="sub-box" style="margin-bottom: 14px; padding: 12px 16px;">
               <div style="font-size: 13px;">
                 qBittorrent 版本：<strong class="mono">{{ qbTestResult.version }}</strong>，
                 已有分类：<span class="mono">{{ qbTestResult.categories.length ? qbTestResult.categories.join(', ') : '(暂无分类)' }}</span>
@@ -892,7 +1001,8 @@ function isPausedState(state: string): boolean {
           </el-form>
         </div>
       </el-tab-pane>
-    </el-tabs>
+      </el-tabs>
+    </el-card>
 
     <!-- RSS Feed Create/Edit Dialog -->
     <el-dialog v-model="feedDialogVisible" :title="editingFeedID ? '编辑 PT RSS 订阅' : '新增 PT RSS 订阅'" width="620px">

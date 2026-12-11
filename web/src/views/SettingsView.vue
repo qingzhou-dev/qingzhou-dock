@@ -139,8 +139,8 @@ async function testMetaTube() {
       </div>
     </div>
 
-    <div style="max-width: 820px;">
-      <el-tabs v-model="activeTab" type="border-card">
+    <el-card class="section-card" style="max-width: 820px;">
+      <el-tabs v-model="activeTab">
         <el-tab-pane name="tmdb" label="TMDB 刮削">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
             <span class="muted" style="font-size: 13px;">默认 zh-CN 优先，缺失字段自动回退 en-US</span>
@@ -267,6 +267,6 @@ async function testMetaTube() {
           </el-form>
         </el-tab-pane>
       </el-tabs>
-    </div>
+    </el-card>
   </div>
 </template>
