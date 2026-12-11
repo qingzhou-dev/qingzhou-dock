@@ -305,30 +305,29 @@ func (s *Store) ListMediaItems(ctx context.Context, f ItemFilter) ([]model.Media
 		)`
 		directWatchedExpr := `EXISTS (SELECT 1 FROM user_media_data u WHERE u.user_id = ? AND u.media_item_id = m.id AND u.is_watched = 1)`
 		watchedCond := `(` + directWatchedExpr + ` OR ` + seriesAllWatchedExpr + `)`
+		hasWatchProgressExpr := `(
+			EXISTS (SELECT 1 FROM user_media_data u WHERE u.user_id = ? AND u.media_item_id = m.id AND u.is_watched = 0 AND u.position_sec > 0)
+			OR (
+				m.item_type = 'series'
+				AND EXISTS (
+					SELECT 1 FROM media_items s
+					JOIN media_items ep ON ep.parent_id = s.id AND ep.item_type = 'episode' AND ep.season_number > 0
+					JOIN user_media_data eu ON eu.media_item_id = ep.id AND eu.user_id = ?
+					WHERE s.item_type = 'season' AND s.parent_id = m.id AND (eu.is_watched = 1 OR eu.position_sec > 0)
+				)
+			)
+		)`
 
 		switch f.WatchStatus {
 		case "watched":
 			conds = append(conds, watchedCond)
 			args = append(args, f.UserID, f.UserID)
 		case "unwatched":
-			conds = append(conds, `NOT `+watchedCond)
-			args = append(args, f.UserID, f.UserID)
+			// Exclude both fully watched items and items that already have playback progress or watched episodes.
+			conds = append(conds, `(NOT `+watchedCond+` AND NOT `+hasWatchProgressExpr+`)`)
+			args = append(args, f.UserID, f.UserID, f.UserID, f.UserID)
 		case "in_progress":
-			inProgressCond := `(
-				NOT ` + watchedCond + `
-				AND (
-					EXISTS (SELECT 1 FROM user_media_data u WHERE u.user_id = ? AND u.media_item_id = m.id AND u.is_watched = 0 AND u.position_sec > 0)
-					OR (
-						m.item_type = 'series'
-						AND EXISTS (
-							SELECT 1 FROM media_items s
-							JOIN media_items ep ON ep.parent_id = s.id AND ep.item_type = 'episode' AND ep.season_number > 0
-							JOIN user_media_data eu ON eu.media_item_id = ep.id AND eu.user_id = ?
-							WHERE s.item_type = 'season' AND s.parent_id = m.id AND (eu.is_watched = 1 OR eu.position_sec > 0)
-						)
-					)
-				)
-			)`
+			inProgressCond := `(NOT ` + watchedCond + ` AND ` + hasWatchProgressExpr + `)`
 			conds = append(conds, inProgressCond)
 			args = append(args, f.UserID, f.UserID, f.UserID, f.UserID)
 		}

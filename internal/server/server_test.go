@@ -340,9 +340,16 @@ func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
 	}
 
 	// 14. watch_status filter (watched, unwatched, in_progress)
+	unwatchedMv, _ := store.CreateMediaItem(ctx, &model.MediaItem{
+		LibraryID: libID, ItemType: model.ItemMovie, Title: "Never Watched Movie", MatchStatus: model.MatchLocal,
+	})
 	inProgressRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items?watch_status=in_progress", adminToken, nil, http.StatusOK)
 	if int(inProgressRes["total"].(float64)) != 2 {
 		t.Fatalf("expected 2 in_progress items (mv + series), got %+v", inProgressRes)
+	}
+	unwatchedBefore := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items?watch_status=unwatched", adminToken, nil, http.StatusOK)
+	if int(unwatchedBefore["total"].(float64)) != 1 {
+		t.Fatalf("expected 1 truly unwatched item (excluding in_progress mv & partial series), got %+v", unwatchedBefore)
 	}
 	watchedRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items?watch_status=watched", adminToken, nil, http.StatusOK)
 	if int(watchedRes["total"].(float64)) != 0 {
@@ -357,7 +364,11 @@ func TestServerAuthPermissionsRangeAndBDMVStreaming(t *testing.T) {
 	}
 	unwatchedRes := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/items?watch_status=unwatched", adminToken, nil, http.StatusOK)
 	if int(unwatchedRes["total"].(float64)) != 1 {
-		t.Fatalf("expected 1 unwatched item (series), got %+v", unwatchedRes)
+		t.Fatalf("expected 1 unwatched item (Never Watched Movie), got %+v", unwatchedRes)
+	}
+	unwatchedItems, _ := unwatchedRes["items"].([]any)
+	if len(unwatchedItems) != 1 || int64(unwatchedItems[0].(map[string]any)["id"].(float64)) != unwatchedMv.ID {
+		t.Fatalf("expected unwatched list to contain only Never Watched Movie (%d), got %+v", unwatchedMv.ID, unwatchedItems)
 	}
 
 	// 15. favorite=true filter
