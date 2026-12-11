@@ -139,14 +139,15 @@ async function testMetaTube() {
       </div>
     </div>
 
-    <el-card class="section-card" style="max-width: 820px;">
+    <el-card class="section-card" style="max-width: 860px;">
       <el-tabs v-model="activeTab">
         <el-tab-pane name="tmdb" label="TMDB 刮削">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
-            <span class="muted" style="font-size: 13px;">默认 zh-CN 优先，缺失字段自动回退 en-US</span>
-            <el-tag :type="keyConfigured ? 'success' : 'warning'" effect="dark" size="small">
-              {{ keyConfigured ? '✓ TMDB 密钥已配置' : '未配置 TMDB 密钥' }}
-            </el-tag>
+          <div class="card-title-row" style="margin-bottom: 14px;">
+            <span class="muted">默认 zh-CN 优先，缺失字段自动回退 en-US</span>
+            <span class="status-pill" :class="keyConfigured ? 'status-pill--ok' : 'status-pill--warn'">
+              <span class="status-dot" />
+              {{ keyConfigured ? 'TMDB 密钥已配置' : '未配置 TMDB 密钥' }}
+            </span>
           </div>
 
           <el-form label-position="top" @submit.prevent="save">
@@ -234,7 +235,7 @@ async function testMetaTube() {
                 <div style="margin-bottom: 8px; font-size: 13px;">
                   测试番号 <span class="mono">{{ mtTestSummary.query }}</span>：返回 <strong>{{ mtTestSummary.results }}</strong> 条，
                   命中数据源 <strong>{{ mtTestSummary.hit_providers }}</strong> / {{ mtTestSummary.providers_total }}，
-                  异常数据源 <strong :style="{ color: mtTestSummary.error_providers > 0 ? '#f87171' : '#4ade80' }">{{ mtTestSummary.error_providers }}</strong>
+                  异常数据源 <strong :style="{ color: mtTestSummary.error_providers > 0 ? '#ff453a' : '#30d158' }">{{ mtTestSummary.error_providers }}</strong>
                 </div>
                 <div style="display: flex; flex-wrap: wrap; gap: 6px;">
                   <el-tag

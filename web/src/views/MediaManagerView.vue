@@ -379,7 +379,7 @@ function creditLabel(t: string): string {
     </div>
 
     <el-card class="section-card">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 12px;">
+      <div class="sub-box" style="display: flex; justify-content: space-between; align-items: center; padding-bottom: 14px; flex-wrap: wrap; gap: 12px;">
         <el-radio-group v-model="tab" @change="onTabChange">
           <el-radio-button value="unmatched">待人工匹配</el-radio-button>
           <el-radio-button value="all">全部媒体</el-radio-button>
@@ -498,13 +498,15 @@ function creditLabel(t: string): string {
         </el-row>
       </div>
 
-      <div v-if="total > 0" style="margin-top: 16px; display: flex; justify-content: flex-end;">
+      <div v-if="total > 0" class="table-footer">
+        <span class="muted tabular">共 {{ total }} 条记录</span>
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
           :total="total"
           :page-sizes="[20, 48, 100]"
-          layout="total, sizes, prev, pager, next"
+          size="small"
+          layout="sizes, prev, pager, next"
           @current-change="load"
           @size-change="onSearch"
         />
@@ -519,7 +521,7 @@ function creditLabel(t: string): string {
           <div
             class="sub-box"
             :style="detail.item.backdrop_path ? {
-              backgroundImage: `linear-gradient(to right, rgba(9,13,22,0.95), rgba(9,13,22,0.75)), url(${imageUrl(detail.item.backdrop_path, 'medium')})`,
+              backgroundImage: `linear-gradient(to right, rgba(14,14,16,0.96), rgba(14,14,16,0.75)), url(${imageUrl(detail.item.backdrop_path, 'medium')})`,
               backgroundSize: 'cover',
               backgroundPosition: 'center',
             } : {}"
@@ -549,7 +551,7 @@ function creditLabel(t: string): string {
               <div v-if="detail.item.original_title" class="muted" style="margin-top: 4px;">
                 {{ detail.item.original_title }} · {{ detail.item.release_date || detail.item.year || '-' }}
               </div>
-              <div v-if="detail.item.tagline" style="color: #7dd3fc; font-style: italic; margin-top: 8px; font-size: 13px;">
+              <div v-if="detail.item.tagline" style="color: #a1a1a6; font-style: italic; margin-top: 8px; font-size: 13px;">
                 “{{ detail.item.tagline }}”
               </div>
               <p style="margin: 10px 0; color: #cbd5e1; font-size: 13px; line-height: 1.65;">

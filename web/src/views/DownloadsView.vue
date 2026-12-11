@@ -11,6 +11,10 @@ import {
   Upload,
   Check,
   Connection,
+  Download,
+  UploadFilled,
+  Tickets,
+  Finished,
 } from '@element-plus/icons-vue'
 import {
   api,
@@ -622,16 +626,16 @@ function isPausedState(state: string): boolean {
         <h2>PT RSS 订阅与 qBittorrent 联动</h2>
         <p>监听 PT 收藏夹 RSS 自动推送 qBittorrent 下载，实时监控进度并在完成后自动触发媒体库扫库</p>
       </div>
-      <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-        <el-tag
-          :type="!overview.qb_configured ? 'warning' : overview.qb_error ? 'danger' : 'success'"
-          effect="dark"
-          round
+      <div class="page-head-actions">
+        <span
+          class="status-pill"
+          :class="!overview.qb_configured ? 'status-pill--warn' : overview.qb_error ? 'status-pill--err' : 'status-pill--ok'"
           style="cursor: pointer;"
           @click="activeTab = 'config'"
         >
-          {{ !overview.qb_configured ? '○ 未配置 qBittorrent' : overview.qb_error ? '● qBittorrent 异常' : '● qBittorrent 已连接' }}
-        </el-tag>
+          <span class="status-dot" />
+          {{ !overview.qb_configured ? '未配置 qBittorrent' : overview.qb_error ? 'qBittorrent 异常' : 'qBittorrent 已连接' }}
+        </span>
         <el-switch v-model="autoRefresh" active-text="5s 自动刷新" />
         <el-button size="small" :loading="syncing" :icon="Refresh" @click="syncNow">同步状态</el-button>
         <el-button size="small" type="primary" :icon="Plus" @click="openManualAdd">推送磁力 / 种子</el-button>
@@ -639,41 +643,45 @@ function isPausedState(state: string): boolean {
     </div>
 
     <!-- Top 4 KPI Cards (matching DashboardView) -->
-    <el-row :gutter="16" style="margin-bottom: 16px;">
+    <el-row :gutter="16" style="margin-bottom: 18px;">
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%; cursor: pointer;" @click="activeTab = 'live'">
+        <el-card class="kpi-card kpi-card--clickable" style="--kpi-accent: #0a84ff;" @click="activeTab = 'live'">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="muted">下载队列</span>
-            <el-tag size="small" type="primary" effect="plain">活跃 {{ dlStats.activeDl }}</el-tag>
+            <span class="kpi-label">下载队列</span>
+            <span class="kpi-icon-pill">
+              <el-icon color="#0a84ff"><Download /></el-icon>
+            </span>
           </div>
-          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 6px;">
+          <div class="kpi-value">
             {{ dlStats.queuedCount }}
-            <span class="muted" style="font-size: 13px; font-weight: 400;">任务</span>
+            <span class="muted" style="font-size: 13px; font-weight: 400;">任务 · 活跃 {{ dlStats.activeDl }}</span>
           </div>
-          <div class="muted">下行速率：↓ {{ formatSpeed(dlStats.totalDlSpeed) }}</div>
+          <div class="muted tabular">下行速率：↓ {{ formatSpeed(dlStats.totalDlSpeed) }}</div>
         </el-card>
       </el-col>
 
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%; cursor: pointer;" @click="activeTab = 'seeding'">
+        <el-card class="kpi-card kpi-card--clickable" style="--kpi-accent: #30d158;" @click="activeTab = 'seeding'">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="muted">PT 保种 / 已完成</span>
-            <el-tag size="small" type="success" effect="plain">保种</el-tag>
+            <span class="kpi-label">PT 保种 / 已完成</span>
+            <span class="kpi-icon-pill" style="background: rgba(48, 209, 88, 0.14); border-color: rgba(48, 209, 88, 0.25);">
+              <el-icon color="#30d158"><UploadFilled /></el-icon>
+            </span>
           </div>
-          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 6px;">
-            {{ dlStats.completed }}
-          </div>
-          <div class="muted">上行速率：↑ {{ formatSpeed(dlStats.totalUpSpeed) }}</div>
+          <div class="kpi-value">{{ dlStats.completed }}</div>
+          <div class="muted tabular">上行速率：↑ {{ formatSpeed(dlStats.totalUpSpeed) }}</div>
         </el-card>
       </el-col>
 
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%; cursor: pointer;" @click="activeTab = 'feeds'">
+        <el-card class="kpi-card kpi-card--clickable" style="--kpi-accent: #bf5af2;" @click="activeTab = 'feeds'">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="muted">PT RSS 订阅</span>
-            <el-tag size="small" effect="plain">自动监听</el-tag>
+            <span class="kpi-label">PT RSS 订阅</span>
+            <span class="kpi-icon-pill" style="background: rgba(191, 90, 242, 0.14); border-color: rgba(191, 90, 242, 0.25);">
+              <el-icon color="#bf5af2"><Tickets /></el-icon>
+            </span>
           </div>
-          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 6px;">
+          <div class="kpi-value">
             {{ dlStats.enabledFeeds }}
             <span class="muted" style="font-size: 13px; font-weight: 400;">/ {{ dlStats.totalFeeds }} 已启用</span>
           </div>
@@ -682,12 +690,14 @@ function isPausedState(state: string): boolean {
       </el-col>
 
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%; cursor: pointer;" @click="activeTab = 'jobs'">
+        <el-card class="kpi-card kpi-card--clickable" style="--kpi-accent: #ff9f0a;" @click="activeTab = 'jobs'">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="muted">自动入库统计</span>
-            <el-tag size="small" type="info" effect="plain">历史</el-tag>
+            <span class="kpi-label">自动入库统计</span>
+            <span class="kpi-icon-pill" style="background: rgba(255, 159, 10, 0.14); border-color: rgba(255, 159, 10, 0.28);">
+              <el-icon color="#ff9f0a"><Finished /></el-icon>
+            </span>
           </div>
-          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 6px;">
+          <div class="kpi-value">
             {{ dlStats.scannedJobs }}
             <span class="muted" style="font-size: 13px; font-weight: 400;">/ {{ dlStats.totalJobs }} 记录</span>
           </div>
@@ -987,7 +997,7 @@ function isPausedState(state: string): boolean {
               <div class="muted mono" style="font-size: 12px;">
                 {{ row.torrent_hash ? row.torrent_hash.slice(0, 14) : row.item_guid }}
               </div>
-              <div v-if="row.error_message" style="color: #f87171; font-size: 12px; margin-top: 2px;">
+              <div v-if="row.error_message" style="color: #ff453a; font-size: 12px; margin-top: 2px;">
                 {{ row.error_message }}
               </div>
             </template>

@@ -125,7 +125,7 @@ function confirmSelection() {
           style="cursor: pointer; flex: 1; display: flex; align-items: center; gap: 8px;"
           @click="loadDir(entry.path)"
         >
-          <el-icon color="#38bdf8"><Folder /></el-icon>
+          <el-icon color="#0a84ff"><Folder /></el-icon>
           <span>{{ entry.name }}</span>
         </div>
         <el-button

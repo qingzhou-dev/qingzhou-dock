@@ -8,8 +8,8 @@ import CronBuilder from '../components/CronBuilder.vue'
 
 const mounts = ref<StorageMount[]>([])
 const libraries = ref<Library[]>([])
-const showMountForm = ref(true)
-const showLibForm = ref(true)
+const showMountForm = ref(false)
+const showLibForm = ref(false)
 
 const newMount = ref({
   name: '',
@@ -63,6 +63,12 @@ async function load() {
   const [m, l] = await Promise.all([api.listMounts(), api.listLibraries()])
   mounts.value = m
   libraries.value = l
+  if (m.length === 0) {
+    showMountForm.value = true
+  }
+  if (m.length > 0 && l.length === 0) {
+    showLibForm.value = true
+  }
   if (m.length > 0 && !newLib.value.mount_id) {
     newLib.value.mount_id = m[0].id
   }
@@ -245,13 +251,13 @@ async function removeLibrary(id: number) {
     <!-- Storage Mounts -->
     <el-card class="section-card">
       <template #header>
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-weight: 600;">存储挂载</span>
-            <el-tag size="small" type="info">{{ mounts.length }}</el-tag>
+        <div class="card-title-row">
+          <div class="card-title">
+            <span>存储挂载</span>
+            <el-tag size="small" type="info" effect="plain">{{ mounts.length }}</el-tag>
           </div>
-          <el-button size="small" @click="showMountForm = !showMountForm">
-            {{ showMountForm ? '收起表单' : '添加存储挂载' }}
+          <el-button size="small" :type="showMountForm ? 'default' : 'primary'" @click="showMountForm = !showMountForm">
+            {{ showMountForm ? '收起表单' : '+ 添加存储挂载' }}
           </el-button>
         </div>
       </template>
@@ -326,13 +332,13 @@ async function removeLibrary(id: number) {
     <!-- Libraries -->
     <el-card class="section-card">
       <template #header>
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-weight: 600;">媒体库</span>
-            <el-tag size="small" type="info">{{ libraries.length }}</el-tag>
+        <div class="card-title-row">
+          <div class="card-title">
+            <span>媒体库</span>
+            <el-tag size="small" type="info" effect="plain">{{ libraries.length }}</el-tag>
           </div>
-          <el-button size="small" @click="showLibForm = !showLibForm">
-            {{ showLibForm ? '收起表单' : '创建媒体库' }}
+          <el-button size="small" :type="showLibForm ? 'default' : 'primary'" @click="showLibForm = !showLibForm">
+            {{ showLibForm ? '收起表单' : '+ 创建媒体库' }}
           </el-button>
         </div>
       </template>

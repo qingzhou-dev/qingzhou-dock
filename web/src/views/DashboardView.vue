@@ -1,11 +1,25 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Refresh, Cpu, Monitor, Collection, Warning, Folder, VideoPlay, Download, Upload, Document } from '@element-plus/icons-vue'
+import {
+  Refresh,
+  Cpu,
+  Monitor,
+  Collection,
+  Warning,
+  Folder,
+  VideoPlay,
+  Download,
+  Upload,
+  Document,
+  Timer,
+  Histogram,
+} from '@element-plus/icons-vue'
 import {
   api,
   getToken,
   type ActiveStream,
+  type Library,
   type MediaOverviewStats,
   type ScanTask,
   type ScanTaskLog,
@@ -15,6 +29,7 @@ import {
 
 const router = useRouter()
 const tasks = ref<ScanTask[]>([])
+const libraries = ref<Library[]>([])
 const system = ref<SystemStats | null>(null)
 const media = ref<MediaOverviewStats>({
   library_count: 0,
@@ -39,6 +54,11 @@ const traffic = ref<TrafficStats>({
 const activeStreams = ref<ActiveStream[]>([])
 const sseConnected = ref(false)
 
+// Task list filters & pagination (prevents endless vertical scrolling)
+const taskStatusFilter = ref<'all' | 'active' | 'completed' | 'failed'>('all')
+const taskPage = ref(1)
+const taskPageSize = ref(8)
+
 const logDrawerVisible = ref(false)
 const selectedTask = ref<ScanTask | null>(null)
 const taskLogs = ref<ScanTaskLog[]>([])
@@ -51,6 +71,59 @@ const logFilterQuery = ref('')
 let es: EventSource | null = null
 let pollTimer: number | null = null
 
+const libNameMap = computed(() => {
+  const map = new Map<number, string>()
+  for (const lib of libraries.value) {
+    map.set(lib.id, lib.name)
+  }
+  return map
+})
+
+function taskLibraryName(libraryId?: number): string {
+  if (!libraryId) return '全局任务'
+  return libNameMap.value.get(libraryId) || `媒体库 #${libraryId}`
+}
+
+const taskCounts = computed(() => {
+  let active = 0
+  let completed = 0
+  let failed = 0
+  for (const t of tasks.value) {
+    if (t.status === 'running' || t.status === 'pending') active++
+    else if (t.status === 'completed') completed++
+    else if (t.status === 'failed') failed++
+  }
+  return { all: tasks.value.length, active, completed, failed }
+})
+
+const filteredTasks = computed(() => {
+  const list = tasks.value.filter((t) => {
+    if (taskStatusFilter.value === 'active') return t.status === 'running' || t.status === 'pending'
+    if (taskStatusFilter.value === 'completed') return t.status === 'completed'
+    if (taskStatusFilter.value === 'failed') return t.status === 'failed'
+    return true
+  })
+  // Always keep running/pending tasks near the top when viewing all
+  return [...list].sort((a, b) => {
+    const aActive = a.status === 'running' || a.status === 'pending' ? 1 : 0
+    const bActive = b.status === 'running' || b.status === 'pending' ? 1 : 0
+    if (aActive !== bActive) return bActive - aActive
+    return b.id - a.id
+  })
+})
+
+const pagedTasks = computed(() => {
+  const maxPage = Math.max(1, Math.ceil(filteredTasks.value.length / taskPageSize.value))
+  const safePage = Math.min(taskPage.value, maxPage)
+  const start = (safePage - 1) * taskPageSize.value
+  return filteredTasks.value.slice(start, start + taskPageSize.value)
+})
+
+function setTaskFilter(val: 'all' | 'active' | 'completed' | 'failed') {
+  taskStatusFilter.value = val
+  taskPage.value = 1
+}
+
 async function loadStats() {
   const res = await api.systemStats()
   system.value = res.system
@@ -60,12 +133,17 @@ async function loadStats() {
 }
 
 async function loadAll() {
-  const [statsRes, tks] = await Promise.all([api.systemStats(), api.listTasks()])
+  const [statsRes, tks, libs] = await Promise.all([
+    api.systemStats(),
+    api.listTasks(),
+    api.listLibraries().catch(() => [] as Library[]),
+  ])
   system.value = statsRes.system
   media.value = statsRes.media
   if (statsRes.traffic) traffic.value = statsRes.traffic
   activeStreams.value = statsRes.active_streams || []
   tasks.value = tks
+  libraries.value = libs
 }
 
 function upsertTask(tk: ScanTask) {
@@ -148,6 +226,29 @@ function formatClock(isoStr?: string): string {
   return d.toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+function formatShortTime(isoStr?: string): string {
+  if (!isoStr) return '-'
+  const d = new Date(isoStr)
+  if (Number.isNaN(d.getTime())) return isoStr
+  return d.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
+function taskElapsed(t: ScanTask): string {
+  const start = t.started_at || t.created_at
+  if (!start) return '-'
+  const sMs = new Date(start).getTime()
+  const eMs = t.finished_at ? new Date(t.finished_at).getTime() : Date.now()
+  if (Number.isNaN(sMs) || Number.isNaN(eMs)) return '-'
+  const diffSec = Math.max(0, Math.round((eMs - sMs) / 1000))
+  return formatDuration(diffSec)
+}
+
 function progressPct(t: ScanTask): number {
   if (!t.total_files) return t.status === 'completed' ? 100 : 0
   return Math.min(100, Math.round((t.processed_files / t.total_files) * 100))
@@ -200,9 +301,9 @@ function formatDuration(sec: number): string {
 }
 
 function usageColor(pct: number): string {
-  if (pct >= 85) return '#ef4444'
-  if (pct >= 70) return '#f59e0b'
-  return '#0ea5e9'
+  if (pct >= 85) return '#ff453a'
+  if (pct >= 70) return '#ff9f0a'
+  return '#0a84ff'
 }
 
 function formatRate(bps: number): string {
@@ -242,6 +343,15 @@ function formatRelativeTime(isoStr: string): string {
 
 const cpuPct = computed(() => Math.min(100, Math.round((system.value?.cpu_percent || 0) * 10) / 10))
 const memPct = computed(() => Math.min(100, Math.round((system.value?.mem_percent || 0) * 10) / 10))
+
+const assetTiles = computed(() => [
+  { label: '存储挂载点', value: `${media.value.mount_count} 个` },
+  { label: '媒体库数量', value: `${media.value.library_count} 个` },
+  { label: '已索引电影', value: `${media.value.movie_count} 部` },
+  { label: '剧集 / 番剧', value: `${media.value.series_count} 部` },
+  { label: '分集条目', value: `${media.value.episode_count} 集` },
+  { label: '物理媒体源', value: `${media.value.source_count} 个` },
+])
 
 onMounted(async () => {
   await loadAll()
@@ -310,25 +420,26 @@ onUnmounted(() => {
         <h2>平台概览</h2>
         <p>实时主机负载、存储空间、媒体库馆藏统计与扫库任务监控</p>
       </div>
-      <div style="display: flex; align-items: center; gap: 10px;">
-        <el-tag :type="sseConnected ? 'success' : 'info'" effect="dark" round>
-          {{ sseConnected ? '● 实时任务流已连接' : '○ 连接中' }}
-        </el-tag>
+      <div class="page-head-actions">
+        <span class="status-pill" :class="sseConnected ? 'status-pill--ok' : ''">
+          <span class="status-dot" />
+          {{ sseConnected ? '实时任务流已连接' : '连接任务流中' }}
+        </span>
         <el-button size="small" :icon="Refresh" @click="loadAll">立即刷新</el-button>
       </div>
     </div>
 
     <!-- Top 4 KPI Cards -->
-    <el-row :gutter="16" style="margin-bottom: 20px;">
+    <el-row :gutter="16" style="margin-bottom: 18px;">
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+        <el-card class="kpi-card" style="--kpi-accent: rgba(255, 255, 255, 0.55);">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="muted">CPU 占用率</span>
-            <el-icon color="#38bdf8"><Cpu /></el-icon>
+            <span class="kpi-label">CPU 占用率</span>
+            <span class="kpi-icon-pill">
+              <el-icon color="#0a84ff"><Cpu /></el-icon>
+            </span>
           </div>
-          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 10px;">
-            {{ cpuPct.toFixed(1) }}%
-          </div>
+          <div class="kpi-value">{{ cpuPct.toFixed(1) }}%</div>
           <el-progress :percentage="cpuPct" :show-text="false" :color="usageColor(cpuPct)" :stroke-width="6" />
           <div class="muted" style="margin-top: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
             {{ system?.cpu_cores || 0 }} 核心 · {{ system?.cpu_model || '未知处理器' }}
@@ -337,46 +448,59 @@ onUnmounted(() => {
       </el-col>
 
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+        <el-card class="kpi-card" style="--kpi-accent: rgba(255, 255, 255, 0.45);">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="muted">内存占用</span>
-            <el-icon color="#818cf8"><Monitor /></el-icon>
+            <span class="kpi-label">内存占用</span>
+            <span class="kpi-icon-pill">
+              <el-icon color="#bf5af2"><Monitor /></el-icon>
+            </span>
           </div>
-          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 10px;">
-            {{ memPct.toFixed(1) }}%
-          </div>
+          <div class="kpi-value">{{ memPct.toFixed(1) }}%</div>
           <el-progress :percentage="memPct" :show-text="false" :color="usageColor(memPct)" :stroke-width="6" />
-          <div class="muted" style="margin-top: 10px;">
+          <div class="muted tabular" style="margin-top: 10px;">
             {{ formatBytes(system?.mem_used || 0) }} / {{ formatBytes(system?.mem_total || 0) }}
           </div>
         </el-card>
       </el-col>
 
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+        <el-card class="kpi-card" style="--kpi-accent: #30d158;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="muted">媒体库馆藏</span>
-            <el-icon color="#22c55e"><Collection /></el-icon>
+            <span class="kpi-label">媒体库馆藏</span>
+            <span class="kpi-icon-pill" style="background: rgba(48, 209, 88, 0.14); border-color: rgba(48, 209, 88, 0.25);">
+              <el-icon color="#30d158"><Collection /></el-icon>
+            </span>
           </div>
-          <div style="font-size: 28px; font-weight: 700; margin: 8px 0 10px;">
+          <div class="kpi-value">
             {{ media.movie_count + media.series_count }}
-            <span class="muted" style="font-weight: 400;">部作品</span>
+            <span class="muted" style="font-weight: 400; font-size: 13px;">部作品</span>
           </div>
-          <div class="muted" style="margin-top: 16px;">
+          <div class="muted tabular" style="margin-top: 16px;">
             电影 {{ media.movie_count }} · 剧集 {{ media.series_count }} · 单集 {{ media.episode_count }}
           </div>
         </el-card>
       </el-col>
 
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%; cursor: pointer;" @click="router.push('/media')">
+        <el-card
+          class="kpi-card kpi-card--clickable"
+          :style="{ '--kpi-accent': media.unmatched_count > 0 ? '#ff9f0a' : '#30d158' }"
+          @click="router.push('/media')"
+        >
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="muted">待人工匹配条目</span>
-            <el-icon :color="media.unmatched_count > 0 ? '#f59e0b' : '#22c55e'"><Warning /></el-icon>
+            <span class="kpi-label">待人工匹配条目</span>
+            <span
+              class="kpi-icon-pill"
+              :style="media.unmatched_count > 0
+                ? 'background: rgba(255, 159, 10, 0.14); border-color: rgba(255, 159, 10, 0.28);'
+                : 'background: rgba(48, 209, 88, 0.14); border-color: rgba(48, 209, 88, 0.28);'"
+            >
+              <el-icon :color="media.unmatched_count > 0 ? '#ff9f0a' : '#30d158'"><Warning /></el-icon>
+            </span>
           </div>
           <div
-            style="font-size: 28px; font-weight: 700; margin: 8px 0 10px;"
-            :style="{ color: media.unmatched_count > 0 ? '#fbbf24' : '#4ade80' }"
+            class="kpi-value"
+            :style="{ color: media.unmatched_count > 0 ? '#ff9f0a' : '#30d158' }"
           >
             {{ media.unmatched_count }}
           </div>
@@ -387,41 +511,41 @@ onUnmounted(() => {
       </el-col>
     </el-row>
 
-    <!-- Traffic & Active Playback Section -->
-    <el-row :gutter="16" style="margin-bottom: 20px;">
+    <!-- Traffic Section -->
+    <el-row :gutter="16" style="margin-bottom: 18px;">
       <el-col :xs="24" :lg="12" style="margin-bottom: 12px;">
         <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
           <template #header>
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span style="font-weight: 600;">主机网卡进出口流量</span>
+            <div class="card-title-row">
+              <span class="card-title">主机网卡进出口流量</span>
               <span class="muted">非回环网卡汇总</span>
             </div>
           </template>
           <el-row :gutter="12">
             <el-col :span="12">
-              <div class="sub-box" style="margin-bottom: 0; padding: 12px 14px;">
-                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
-                  <el-icon color="#22c55e"><Download /></el-icon>
+              <div class="sub-box" style="margin-bottom: 0; padding: 14px 16px;">
+                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px;">
+                  <el-icon color="#30d158"><Download /></el-icon>
                   <span class="muted">主机入站 (RX)</span>
                 </div>
-                <div style="font-size: 22px; font-weight: 700; color: #4ade80;">
+                <div class="tabular" style="font-size: 22px; font-weight: 700; color: #30d158;">
                   {{ formatRate(system?.net_rx_bps || 0) }}
                 </div>
-                <div class="muted" style="margin-top: 6px;">
+                <div class="muted tabular" style="margin-top: 6px;">
                   累计接收 {{ formatBytes(system?.net_rx_bytes || 0) }}
                 </div>
               </div>
             </el-col>
             <el-col :span="12">
-              <div class="sub-box" style="margin-bottom: 0; padding: 12px 14px;">
-                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
-                  <el-icon color="#38bdf8"><Upload /></el-icon>
+              <div class="sub-box" style="margin-bottom: 0; padding: 14px 16px;">
+                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px;">
+                  <el-icon color="#0a84ff"><Upload /></el-icon>
                   <span class="muted">主机出站 (TX)</span>
                 </div>
-                <div style="font-size: 22px; font-weight: 700; color: #38bdf8;">
+                <div class="tabular" style="font-size: 22px; font-weight: 700; color: #0a84ff;">
                   {{ formatRate(system?.net_tx_bps || 0) }}
                 </div>
-                <div class="muted" style="margin-top: 6px;">
+                <div class="muted tabular" style="margin-top: 6px;">
                   累计发送 {{ formatBytes(system?.net_tx_bytes || 0) }}
                 </div>
               </div>
@@ -433,41 +557,41 @@ onUnmounted(() => {
       <el-col :xs="24" :lg="12" style="margin-bottom: 12px;">
         <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
           <template #header>
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span style="font-weight: 600;">服务端口与串流分发流量</span>
+            <div class="card-title-row">
+              <span class="card-title">服务端口与串流分发流量</span>
               <span class="muted">自进程启动累计</span>
             </div>
           </template>
           <el-row :gutter="12">
             <el-col :span="8">
-              <div class="sub-box" style="margin-bottom: 0; padding: 12px;">
-                <div class="muted" style="margin-bottom: 6px;">请求入口</div>
-                <div style="font-size: 18px; font-weight: 700;">
+              <div class="sub-box" style="margin-bottom: 0; padding: 14px;">
+                <div class="muted" style="margin-bottom: 8px;">请求入口</div>
+                <div class="tabular" style="font-size: 18px; font-weight: 700;">
                   {{ formatRate(traffic.http_in_bps) }}
                 </div>
-                <div class="muted" style="margin-top: 6px;">
+                <div class="muted tabular" style="margin-top: 6px;">
                   {{ formatBytes(traffic.http_in_bytes) }}
                 </div>
               </div>
             </el-col>
             <el-col :span="8">
-              <div class="sub-box" style="margin-bottom: 0; padding: 12px;">
-                <div class="muted" style="margin-bottom: 6px;">总响应出口</div>
-                <div style="font-size: 18px; font-weight: 700; color: #818cf8;">
+              <div class="sub-box" style="margin-bottom: 0; padding: 14px;">
+                <div class="muted" style="margin-bottom: 8px;">总响应出口</div>
+                <div class="tabular" style="font-size: 18px; font-weight: 700; color: #bf5af2;">
                   {{ formatRate(traffic.http_out_bps) }}
                 </div>
-                <div class="muted" style="margin-top: 6px;">
+                <div class="muted tabular" style="margin-top: 6px;">
                   {{ formatBytes(traffic.http_out_bytes) }}
                 </div>
               </div>
             </el-col>
             <el-col :span="8">
-              <div class="sub-box" style="margin-bottom: 0; padding: 12px;">
-                <div class="muted" style="margin-bottom: 6px;">媒体串流出口</div>
-                <div style="font-size: 18px; font-weight: 700; color: #f59e0b;">
+              <div class="sub-box" style="margin-bottom: 0; padding: 14px;">
+                <div class="muted" style="margin-bottom: 8px;">媒体串流出口</div>
+                <div class="tabular" style="font-size: 18px; font-weight: 700; color: #ff9f0a;">
                   {{ formatRate(traffic.stream_out_bps) }}
                 </div>
-                <div class="muted" style="margin-top: 6px;">
+                <div class="muted tabular" style="margin-top: 6px;">
                   {{ formatBytes(traffic.stream_out_bytes) }}
                 </div>
               </div>
@@ -480,16 +604,16 @@ onUnmounted(() => {
     <!-- Active Playback Sessions -->
     <el-card class="section-card">
       <template #header>
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <el-icon color="#22c55e"><VideoPlay /></el-icon>
-            <span style="font-weight: 600;">正在播放实时监控</span>
+        <div class="card-title-row">
+          <div class="card-title">
+            <el-icon color="#30d158"><VideoPlay /></el-icon>
+            <span>正在播放实时监控</span>
           </div>
           <div style="display: flex; align-items: center; gap: 10px;">
-            <el-tag size="small" :type="activeStreams.length > 0 ? 'success' : 'info'" effect="dark">
+            <el-tag size="small" :type="activeStreams.length > 0 ? 'success' : 'info'" effect="plain">
               {{ activeStreams.length }} 个活跃播放
             </el-tag>
-            <span class="muted">并发流连接 {{ traffic.active_connections }}</span>
+            <span class="muted tabular">并发流连接 {{ traffic.active_connections }}</span>
           </div>
         </div>
       </template>
@@ -515,22 +639,22 @@ onUnmounted(() => {
           <template #default="{ row }">
             <div v-if="row.duration_sec > 0" style="display: flex; align-items: center; gap: 8px;">
               <el-progress :percentage="playbackPct(row)" :show-text="false" style="width: 90px;" />
-              <span class="muted mono" style="font-size: 12px;">
+              <span class="muted mono tabular" style="font-size: 12px;">
                 {{ formatTimecode(row.position_sec) }} / {{ formatTimecode(row.duration_sec) }}
               </span>
             </div>
-            <span v-else class="muted mono">{{ formatTimecode(row.position_sec) }}</span>
+            <span v-else class="muted mono tabular">{{ formatTimecode(row.position_sec) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="实时流量 / 已传输" min-width="165">
           <template #default="{ row }">
-            <div style="font-weight: 600; color: #38bdf8;">{{ formatRate(row.current_bps) }}</div>
-            <div class="muted" style="font-size: 12px;">已传 {{ formatBytes(row.bytes_sent) }}</div>
+            <div class="tabular" style="font-weight: 600; color: #0a84ff;">{{ formatRate(row.current_bps) }}</div>
+            <div class="muted tabular" style="font-size: 12px;">已传 {{ formatBytes(row.bytes_sent) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="150">
+        <el-table-column label="状态" width="145">
           <template #default="{ row }">
-            <el-tag :type="row.status === 'streaming' ? 'success' : 'primary'" size="small" effect="dark">
+            <el-tag :type="row.status === 'streaming' ? 'success' : 'primary'" size="small" effect="plain">
               {{ row.status === 'streaming' ? '串流传输中' : '正在播放' }}
             </el-tag>
             <div class="muted" style="font-size: 12px; margin-top: 4px;">
@@ -541,35 +665,47 @@ onUnmounted(() => {
       </el-table>
     </el-card>
 
-    <!-- Middle 2-Column Host & Storage + Media Summary -->
-    <el-row :gutter="16" style="margin-bottom: 20px;">
+    <!-- Host & Storage + Media Assets -->
+    <el-row :gutter="16" style="margin-bottom: 18px;">
       <el-col :xs="24" :lg="14" style="margin-bottom: 12px;">
         <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
           <template #header>
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span style="font-weight: 600;">主机运行与磁盘空间</span>
+            <div class="card-title-row">
+              <span class="card-title">主机运行与磁盘空间</span>
               <span class="mono muted">{{ system?.hostname || '-' }} · {{ system?.os }}/{{ system?.arch }}</span>
             </div>
           </template>
 
-          <el-descriptions :column="2" border size="small" style="margin-bottom: 16px;">
-            <el-descriptions-item label="操作系统">{{ system?.platform || `${system?.os} ${system?.arch}` }}</el-descriptions-item>
-            <el-descriptions-item label="主机运行时长">{{ formatDuration(system?.uptime_sec || 0) }}</el-descriptions-item>
-            <el-descriptions-item label="服务运行时长">{{ formatDuration(system?.process_uptime_sec || 0) }}</el-descriptions-item>
-            <el-descriptions-item label="服务内存 / 协程">
-              {{ formatBytes(system?.go_alloc_bytes || 0) }} · {{ system?.goroutines || 0 }} 协程
-            </el-descriptions-item>
-          </el-descriptions>
+          <div class="host-info-grid">
+            <div class="sub-box host-info-tile">
+              <div class="muted">操作系统</div>
+              <div class="host-info-val">{{ system?.platform || `${system?.os} ${system?.arch}` }}</div>
+            </div>
+            <div class="sub-box host-info-tile">
+              <div class="muted">主机运行时长</div>
+              <div class="host-info-val tabular">{{ formatDuration(system?.uptime_sec || 0) }}</div>
+            </div>
+            <div class="sub-box host-info-tile">
+              <div class="muted">服务运行时长</div>
+              <div class="host-info-val tabular">{{ formatDuration(system?.process_uptime_sec || 0) }}</div>
+            </div>
+            <div class="sub-box host-info-tile">
+              <div class="muted">服务内存 / 协程</div>
+              <div class="host-info-val tabular">
+                {{ formatBytes(system?.go_alloc_bytes || 0) }} · {{ system?.goroutines || 0 }} 协程
+              </div>
+            </div>
+          </div>
 
-          <div style="display: flex; flex-direction: column; gap: 12px;">
-            <div v-for="d in (system?.disks || [])" :key="d.path" class="sub-box" style="margin-bottom: 0; padding: 10px 14px;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                <div style="display: flex; align-items: center; gap: 6px;">
-                  <el-icon color="#38bdf8"><Folder /></el-icon>
+          <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 12px;">
+            <div v-for="d in (system?.disks || [])" :key="d.path" class="sub-box" style="margin-bottom: 0; padding: 12px 14px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 7px;">
+                  <el-icon color="#0a84ff"><Folder /></el-icon>
                   <span style="font-weight: 600;">{{ d.name }}</span>
                   <span class="mono muted">{{ d.path }}</span>
                 </div>
-                <span class="muted">
+                <span class="muted tabular">
                   可用 {{ formatBytes(d.free_bytes) }} / 共 {{ formatBytes(d.total_bytes) }}
                 </span>
               </div>
@@ -582,65 +718,154 @@ onUnmounted(() => {
       <el-col :xs="24" :lg="10" style="margin-bottom: 12px;">
         <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
           <template #header>
-            <span style="font-weight: 600;">数据资产统计</span>
+            <div class="card-title-row">
+              <span class="card-title">
+                <el-icon color="#bf5af2"><Histogram /></el-icon>
+                <span>数据资产统计</span>
+              </span>
+              <span class="muted">已入库索引汇总</span>
+            </div>
           </template>
-          <el-descriptions :column="1" border>
-            <el-descriptions-item label="存储挂载点">{{ media.mount_count }} 个</el-descriptions-item>
-            <el-descriptions-item label="媒体库数量">{{ media.library_count }} 个</el-descriptions-item>
-            <el-descriptions-item label="已索引电影">{{ media.movie_count }} 部</el-descriptions-item>
-            <el-descriptions-item label="已索引剧集 / 番剧">{{ media.series_count }} 部</el-descriptions-item>
-            <el-descriptions-item label="已索引分集">{{ media.episode_count }} 集</el-descriptions-item>
-            <el-descriptions-item label="物理媒体源总数">{{ media.source_count }} 个</el-descriptions-item>
-            <el-descriptions-item label="已索引媒体总容量">{{ formatBytes(media.total_media_bytes) }}</el-descriptions-item>
-          </el-descriptions>
+
+          <div class="asset-total-banner sub-box">
+            <div>
+              <div class="muted">已索引媒体总容量</div>
+              <div class="tabular" style="font-size: 26px; font-weight: 750; color: #f8fafc; margin-top: 4px;">
+                {{ formatBytes(media.total_media_bytes) }}
+              </div>
+            </div>
+            <el-tag type="primary" effect="plain" size="small">实时统计</el-tag>
+          </div>
+
+          <div class="asset-grid">
+            <div v-for="tile in assetTiles" :key="tile.label" class="sub-box asset-tile">
+              <div class="muted">{{ tile.label }}</div>
+              <div class="asset-tile-val tabular">{{ tile.value }}</div>
+            </div>
+          </div>
         </el-card>
       </el-col>
     </el-row>
 
-    <!-- Bottom Tasks Table -->
+    <!-- Bottom Tasks Table (Filtered & Paginated) -->
     <el-card class="section-card">
       <template #header>
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <span style="font-weight: 600;">扫库与刮削任务</span>
-          <span class="muted">共 {{ tasks.length }} 条记录</span>
+        <div class="filter-bar">
+          <div class="card-title">
+            <el-icon color="#0a84ff"><Timer /></el-icon>
+            <span>扫库与刮削任务</span>
+            <span class="muted tabular" style="font-weight: 400;">共 {{ tasks.length }} 条</span>
+          </div>
+
+          <div class="filter-chips">
+            <button
+              type="button"
+              class="filter-chip"
+              :class="{ 'is-active': taskStatusFilter === 'all' }"
+              @click="setTaskFilter('all')"
+            >
+              全部 <span class="tabular">{{ taskCounts.all }}</span>
+            </button>
+            <button
+              type="button"
+              class="filter-chip"
+              :class="{ 'is-active': taskStatusFilter === 'active' }"
+              @click="setTaskFilter('active')"
+            >
+              进行中 <span class="tabular">{{ taskCounts.active }}</span>
+            </button>
+            <button
+              type="button"
+              class="filter-chip"
+              :class="{ 'is-active': taskStatusFilter === 'completed' }"
+              @click="setTaskFilter('completed')"
+            >
+              已完成 <span class="tabular">{{ taskCounts.completed }}</span>
+            </button>
+            <button
+              type="button"
+              class="filter-chip"
+              :class="{ 'is-active': taskStatusFilter === 'failed' }"
+              @click="setTaskFilter('failed')"
+            >
+              失败 <span class="tabular">{{ taskCounts.failed }}</span>
+            </button>
+          </div>
         </div>
       </template>
 
-      <el-table :data="tasks" empty-text="暂无扫库任务记录，前往「挂载与媒体库」触发首次扫描" @row-click="openTaskLogs">
-        <el-table-column label="任务" min-width="190">
+      <el-table
+        :data="pagedTasks"
+        row-class-name="clickable-row"
+        empty-text="暂无符合条件的扫库任务记录，前往「挂载与媒体库」触发首次扫描"
+        @row-click="openTaskLogs"
+      >
+        <el-table-column label="任务 / 媒体库" min-width="230">
           <template #default="{ row }">
-            <span style="font-weight: 600;">#{{ row.id }}</span>
-            <el-tag size="small" :type="row.task_type === 'rescrape_library' ? 'warning' : 'info'" style="margin-left: 6px;">
-              {{ row.task_type === 'rescrape_library' ? '重新刮削' : '增量扫库' }}
+            <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap;">
+              <span class="mono" style="font-weight: 700; color: #f8fafc;">#{{ row.id }}</span>
+              <el-tag size="small" :type="row.task_type === 'rescrape_library' ? 'warning' : 'info'" effect="plain">
+                {{ row.task_type === 'rescrape_library' ? '重新刮削' : '增量扫库' }}
+              </el-tag>
+              <span style="font-weight: 500;">{{ taskLibraryName(row.library_id) }}</span>
+            </div>
+            <div class="muted tabular" style="font-size: 11.5px; margin-top: 3px;">
+              创建于 {{ formatShortTime(row.created_at) }} · 耗时 {{ taskElapsed(row) }}
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag :type="statusTagType(row.status)" size="small" effect="plain">
+              {{ taskStatusLabel(row.status) }}
             </el-tag>
-            <span class="muted" style="margin-left: 6px;">媒体库 {{ row.library_id }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="120">
-          <template #default="{ row }">
-            <el-tag :type="statusTagType(row.status)" size="small" effect="dark">{{ taskStatusLabel(row.status) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="扫描进度" min-width="240">
+
+        <el-table-column label="扫描进度" min-width="230">
           <template #default="{ row }">
             <div style="display: flex; align-items: center; gap: 10px;">
-              <el-progress :percentage="progressPct(row)" :show-text="false" style="width: 110px;" />
-              <span class="muted">{{ row.processed_files }} / {{ row.total_files }}</span>
+              <el-progress
+                :percentage="progressPct(row)"
+                :show-text="false"
+                :status="row.status === 'failed' ? 'exception' : row.status === 'completed' ? 'success' : undefined"
+                style="width: 110px;"
+              />
+              <span class="muted tabular" style="font-size: 12px;">
+                {{ row.processed_files }} / {{ row.total_files }} ({{ progressPct(row) }}%)
+              </span>
             </div>
-            <div v-if="row.status === 'running' && row.current_file" class="muted mono" style="font-size: 11px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;">
+            <div
+              v-if="row.status === 'running' && row.current_file"
+              class="muted mono"
+              style="font-size: 11px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;"
+            >
               {{ row.current_file }}
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="匹配 / 待确认" width="140">
-          <template #default="{ row }">{{ row.matched_count }} / {{ row.unmatched_count }}</template>
-        </el-table-column>
-        <el-table-column label="备注" min-width="160">
+
+        <el-table-column label="匹配结果" width="160">
           <template #default="{ row }">
-            <span class="muted">{{ row.error_message || '-' }}</span>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <el-tag size="small" type="success" effect="plain">命中 {{ row.matched_count }}</el-tag>
+              <el-tag v-if="row.unmatched_count > 0" size="small" type="warning" effect="plain">
+                待定 {{ row.unmatched_count }}
+              </el-tag>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120" align="right">
+
+        <el-table-column label="备注" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span :style="row.error_message ? 'color: #fca5a5; font-size: 12px;' : ''" class="muted">
+              {{ row.error_message || '-' }}
+            </span>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="操作" width="110" align="right">
           <template #default="{ row }">
             <el-button size="small" type="primary" text bg :icon="Document" @click.stop="openTaskLogs(row)">
               详细记录
@@ -648,6 +873,21 @@ onUnmounted(() => {
           </template>
         </el-table-column>
       </el-table>
+
+      <div v-if="filteredTasks.length > 0" class="table-footer">
+        <span class="muted tabular">
+          第 {{ (taskPage - 1) * taskPageSize + 1 }} - {{ Math.min(taskPage * taskPageSize, filteredTasks.length) }} 条，共 {{ filteredTasks.length }} 条匹配任务
+        </span>
+        <el-pagination
+          v-model:current-page="taskPage"
+          v-model:page-size="taskPageSize"
+          :total="filteredTasks.length"
+          :page-sizes="[8, 15, 30]"
+          size="small"
+          layout="sizes, prev, pager, next"
+          @size-change="taskPage = 1"
+        />
+      </div>
     </el-card>
 
     <!-- Scan Task Detailed Logs Drawer -->
@@ -661,12 +901,12 @@ onUnmounted(() => {
         <div class="sub-box" style="margin-bottom: 0; padding: 14px;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
             <div style="display: flex; align-items: center; gap: 8px;">
-              <el-tag :type="statusTagType(selectedTask.status)" effect="dark">{{ taskStatusLabel(selectedTask.status) }}</el-tag>
+              <el-tag :type="statusTagType(selectedTask.status)" effect="plain">{{ taskStatusLabel(selectedTask.status) }}</el-tag>
               <span style="font-weight: 600;">
-                {{ selectedTask.task_type === 'rescrape_library' ? '强制重新刮削' : '增量扫库' }} · 媒体库 {{ selectedTask.library_id }}
+                {{ selectedTask.task_type === 'rescrape_library' ? '强制重新刮削' : '增量扫库' }} · {{ taskLibraryName(selectedTask.library_id) }}
               </span>
             </div>
-            <span class="muted mono" style="font-size: 12px;">
+            <span class="muted mono tabular" style="font-size: 12px;">
               {{ selectedTask.processed_files }} / {{ selectedTask.total_files }} 个文件
             </span>
           </div>
@@ -678,46 +918,22 @@ onUnmounted(() => {
 
         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-            <el-button
-              size="small"
-              :type="logFilterAction === '' ? 'primary' : 'default'"
-              @click="logFilterAction = ''; loadTaskLogs()"
-            >
+            <el-button size="small" :type="logFilterAction === '' ? 'primary' : 'default'" @click="logFilterAction = ''; loadTaskLogs()">
               全部
             </el-button>
-            <el-button
-              size="small"
-              :type="logFilterAction === 'matched' ? 'success' : 'default'"
-              @click="logFilterAction = 'matched'; loadTaskLogs()"
-            >
+            <el-button size="small" :type="logFilterAction === 'matched' ? 'success' : 'default'" @click="logFilterAction = 'matched'; loadTaskLogs()">
               已匹配 ({{ taskLogsSummary.matched || 0 }})
             </el-button>
-            <el-button
-              size="small"
-              :type="logFilterAction === 'skipped' ? 'info' : 'default'"
-              @click="logFilterAction = 'skipped'; loadTaskLogs()"
-            >
+            <el-button size="small" :type="logFilterAction === 'skipped' ? 'info' : 'default'" @click="logFilterAction = 'skipped'; loadTaskLogs()">
               跳过未变 ({{ taskLogsSummary.skipped || 0 }})
             </el-button>
-            <el-button
-              size="small"
-              :type="logFilterAction === 'relocated' ? 'primary' : 'default'"
-              @click="logFilterAction = 'relocated'; loadTaskLogs()"
-            >
+            <el-button size="small" :type="logFilterAction === 'relocated' ? 'primary' : 'default'" @click="logFilterAction = 'relocated'; loadTaskLogs()">
               重定位 ({{ taskLogsSummary.relocated || 0 }})
             </el-button>
-            <el-button
-              size="small"
-              :type="logFilterAction === 'unmatched' ? 'warning' : 'default'"
-              @click="logFilterAction = 'unmatched'; loadTaskLogs()"
-            >
+            <el-button size="small" :type="logFilterAction === 'unmatched' ? 'warning' : 'default'" @click="logFilterAction = 'unmatched'; loadTaskLogs()">
               待确认 ({{ taskLogsSummary.unmatched || 0 }})
             </el-button>
-            <el-button
-              size="small"
-              :type="logFilterAction === 'error' ? 'danger' : 'default'"
-              @click="logFilterAction = 'error'; loadTaskLogs()"
-            >
+            <el-button size="small" :type="logFilterAction === 'error' ? 'danger' : 'default'" @click="logFilterAction = 'error'; loadTaskLogs()">
               异常 ({{ taskLogsSummary.error || 0 }})
             </el-button>
           </div>
@@ -784,3 +1000,65 @@ onUnmounted(() => {
     </el-drawer>
   </div>
 </template>
+
+<style scoped>
+.host-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.host-info-tile {
+  margin-bottom: 0;
+  padding: 10px 14px;
+}
+
+.host-info-val {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+  margin-top: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.asset-total-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.02));
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.asset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.asset-tile {
+  margin-bottom: 0;
+  padding: 11px 14px;
+}
+
+.asset-tile-val {
+  font-size: 17px;
+  font-weight: 700;
+  color: #f1f5f9;
+  margin-top: 4px;
+}
+
+:deep(.clickable-row) {
+  cursor: pointer;
+}
+
+@media (max-width: 560px) {
+  .host-info-grid,
+  .asset-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

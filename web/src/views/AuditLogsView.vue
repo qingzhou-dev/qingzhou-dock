@@ -281,7 +281,7 @@ onMounted(() => {
         <h2>操作审计与刮削日志</h2>
         <p>查看后台配置与权限操作审计，以及内置 MetaTube 番号引擎各数据源实时请求与报错日志</p>
       </div>
-      <div style="display: flex; gap: 10px;">
+      <div class="page-head-actions">
         <el-button :icon="Refresh" @click="refreshCurrent" :loading="activeTab === 'metatube' ? mtLoading : loading">刷新</el-button>
         <el-button v-if="activeTab === 'audit'" type="danger" text bg :icon="Delete" @click="handlePurge">清理 30 天前日志</el-button>
         <el-button v-else type="danger" text bg :icon="Delete" @click="clearMTLogs">清空 MetaTube 日志</el-button>
@@ -370,13 +370,15 @@ onMounted(() => {
             </el-table-column>
           </el-table>
 
-          <div style="margin-top: 16px; display: flex; justify-content: flex-end;">
+          <div class="table-footer">
+            <span class="muted tabular">共 {{ total }} 条审计记录</span>
             <el-pagination
               v-model:current-page="page"
               v-model:page-size="pageSize"
               :total="total"
               :page-sizes="[20, 50, 100]"
-              layout="total, sizes, prev, pager, next"
+              size="small"
+              layout="sizes, prev, pager, next"
               @current-change="loadAudit"
               @size-change="handleSearch"
             />

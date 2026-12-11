@@ -273,7 +273,7 @@ async function deleteRole(r: Role) {
                     :key="r.id"
                     size="small"
                     :type="r.is_admin ? 'danger' : 'primary'"
-                    effect="dark"
+                    effect="plain"
                   >
                     {{ r.name }}
                   </el-tag>
@@ -343,7 +343,7 @@ async function deleteRole(r: Role) {
 
             <el-table-column label="角色级别" width="130">
               <template #default="{ row }">
-                <el-tag size="small" :type="row.is_admin ? 'danger' : 'primary'" effect="dark">
+                <el-tag size="small" :type="row.is_admin ? 'danger' : 'primary'" effect="plain">
                   {{ row.is_admin ? '平台管理员' : '普通观看者' }}
                 </el-tag>
               </template>
