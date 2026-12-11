@@ -22,10 +22,11 @@ import {
   type RSSFeed,
 } from '../api/client'
 
-const activeTab = ref<'live' | 'feeds' | 'jobs' | 'config'>('live')
+const activeTab = ref<'live' | 'seeding' | 'feeds' | 'jobs' | 'config'>('live')
 const loading = ref(false)
 const syncing = ref(false)
 const autoRefresh = ref(true)
+const seedingQuery = ref('')
 let refreshTimer: number | undefined
 
 const libraries = ref<Library[]>([])
@@ -73,6 +74,48 @@ const feedNameMap = computed(() => {
   return m
 })
 
+const seedingStates = new Set([
+  'uploading',
+  'stalledUP',
+  'queuedUP',
+  'pausedUP',
+  'stoppedUP',
+  'forcedUP',
+  'checkingUP',
+])
+
+function isSeedingTorrent(t: LiveTorrent): boolean {
+  if (!seedingStates.has(t.state)) return false
+  return (t.progress || 0) >= 0.9999 || t.amount_left === 0 || (t.completion_on || 0) > 0
+}
+
+const downloadingTorrents = computed(() => {
+  return overview.value.torrents
+    .filter((t) => !isSeedingTorrent(t))
+    .sort((a, b) => (b.dlspeed || 0) - (a.dlspeed || 0) || (b.added_on || 0) - (a.added_on || 0))
+})
+
+const seedingTorrents = computed(() => {
+  const q = seedingQuery.value.trim().toLowerCase()
+  return overview.value.torrents
+    .filter((t) => {
+      if (!isSeedingTorrent(t)) return false
+      if (!q) return true
+      return (
+        t.name.toLowerCase().includes(q) ||
+        (t.category || '').toLowerCase().includes(q) ||
+        (t.tags || '').toLowerCase().includes(q)
+      )
+    })
+    .sort(
+      (a, b) =>
+        (b.upspeed || 0) - (a.upspeed || 0) ||
+        (b.completion_on || b.added_on || 0) - (a.completion_on || a.added_on || 0),
+    )
+})
+
+const totalSeedingCount = computed(() => overview.value.torrents.filter(isSeedingTorrent).length)
+
 const dlStats = computed(() => {
   const torrents = overview.value.torrents
   let activeDl = 0
@@ -82,9 +125,9 @@ const dlStats = computed(() => {
   for (const t of torrents) {
     totalDlSpeed += t.dlspeed || 0
     totalUpSpeed += t.upspeed || 0
-    if ((t.progress || 0) >= 0.9999) {
+    if (isSeedingTorrent(t)) {
       completed++
-    } else if (t.state === 'downloading' || t.state === 'forcedDL' || t.state === 'metaDL') {
+    } else if (t.state === 'downloading' || t.state === 'forcedDL' || t.state === 'metaDL' || t.state === 'moving') {
       activeDl++
     }
   }
@@ -92,6 +135,7 @@ const dlStats = computed(() => {
   const scannedJobs = overview.value.jobs.filter((j) => j.status === 'scanned').length
   return {
     activeDl,
+    queuedCount: downloadingTorrents.value.length,
     completed,
     totalDlSpeed,
     totalUpSpeed,
@@ -257,7 +301,10 @@ async function syncNow() {
 function startTimer() {
   stopTimer()
   refreshTimer = window.setInterval(() => {
-    if (autoRefresh.value && (activeTab.value === 'live' || activeTab.value === 'jobs')) {
+    if (
+      autoRefresh.value &&
+      (activeTab.value === 'live' || activeTab.value === 'seeding' || activeTab.value === 'jobs')
+    ) {
       void loadAll(true)
     }
   }, 5000)
@@ -594,24 +641,24 @@ function isPausedState(state: string): boolean {
     <!-- Top 4 KPI Cards (matching DashboardView) -->
     <el-row :gutter="16" style="margin-bottom: 16px;">
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+        <el-card class="section-card" style="margin-bottom: 0; height: 100%; cursor: pointer;" @click="activeTab = 'live'">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="muted">正在下载</span>
-            <el-tag size="small" type="primary" effect="plain">活跃</el-tag>
+            <span class="muted">下载队列</span>
+            <el-tag size="small" type="primary" effect="plain">活跃 {{ dlStats.activeDl }}</el-tag>
           </div>
           <div style="font-size: 28px; font-weight: 700; margin: 8px 0 6px;">
-            {{ dlStats.activeDl }}
-            <span class="muted" style="font-size: 13px; font-weight: 400;">/ {{ overview.torrents.length }} 任务</span>
+            {{ dlStats.queuedCount }}
+            <span class="muted" style="font-size: 13px; font-weight: 400;">任务</span>
           </div>
           <div class="muted">下行速率：↓ {{ formatSpeed(dlStats.totalDlSpeed) }}</div>
         </el-card>
       </el-col>
 
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+        <el-card class="section-card" style="margin-bottom: 0; height: 100%; cursor: pointer;" @click="activeTab = 'seeding'">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="muted">做种 / 已完成</span>
-            <el-tag size="small" type="success" effect="plain">PT 保种</el-tag>
+            <span class="muted">PT 保种 / 已完成</span>
+            <el-tag size="small" type="success" effect="plain">保种</el-tag>
           </div>
           <div style="font-size: 28px; font-weight: 700; margin: 8px 0 6px;">
             {{ dlStats.completed }}
@@ -621,7 +668,7 @@ function isPausedState(state: string): boolean {
       </el-col>
 
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+        <el-card class="section-card" style="margin-bottom: 0; height: 100%; cursor: pointer;" @click="activeTab = 'feeds'">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span class="muted">PT RSS 订阅</span>
             <el-tag size="small" effect="plain">自动监听</el-tag>
@@ -635,7 +682,7 @@ function isPausedState(state: string): boolean {
       </el-col>
 
       <el-col :xs="24" :sm="12" :lg="6" style="margin-bottom: 12px;">
-        <el-card class="section-card" style="margin-bottom: 0; height: 100%;">
+        <el-card class="section-card" style="margin-bottom: 0; height: 100%; cursor: pointer;" @click="activeTab = 'jobs'">
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span class="muted">自动入库统计</span>
             <el-tag size="small" type="info" effect="plain">历史</el-tag>
@@ -674,9 +721,9 @@ function isPausedState(state: string): boolean {
 
     <el-card class="section-card">
       <el-tabs v-model="activeTab" @tab-change="loadAll(true)">
-      <!-- Tab 1: Live qBittorrent Torrents -->
-      <el-tab-pane name="live" :label="`实时下载队列 (${overview.torrents.length})`">
-        <el-table v-loading="loading" :data="overview.torrents" empty-text="qBittorrent 当前暂无任务">
+      <!-- Tab 1: Downloading Queue Only -->
+      <el-tab-pane name="live" :label="`实时下载队列 (${downloadingTorrents.length})`">
+        <el-table v-loading="loading" :data="downloadingTorrents" empty-text="当前没有正在下载的任务">
           <el-table-column label="名称" min-width="240">
             <template #default="{ row }">
               <div style="font-weight: 600; word-break: break-word;">{{ row.name }}</div>
@@ -764,7 +811,98 @@ function isPausedState(state: string): boolean {
         </el-table>
       </el-tab-pane>
 
-      <!-- Tab 2: PT RSS Subscriptions -->
+      <!-- Tab 2: PT Seeding / Completed Torrents -->
+      <el-tab-pane name="seeding" :label="`PT 保种 / 已完成 (${totalSeedingCount})`">
+        <div class="sub-box" style="display: flex; justify-content: space-between; align-items: center; padding-bottom: 16px; flex-wrap: wrap; gap: 10px;">
+          <el-input
+            v-model="seedingQuery"
+            placeholder="搜索保种名称、qB 分类或标签..."
+            clearable
+            style="max-width: 340px;"
+          />
+          <span class="muted" style="font-size: 12px;">
+            仅展示已下载完成/做种中的任务，避免 PT 保种刷屏下载队列
+          </span>
+        </div>
+
+        <el-table v-loading="loading" :data="seedingTorrents" empty-text="暂无做种或已完成任务">
+          <el-table-column label="名称" min-width="260">
+            <template #default="{ row }">
+              <div style="font-weight: 600; word-break: break-word;">{{ row.name }}</div>
+              <div class="muted mono" style="font-size: 12px;">
+                {{ row.hash.slice(0, 12) }} · {{ row.save_path || '-' }}
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="大小" width="105">
+            <template #default="{ row }">{{ formatBytes(row.size) }}</template>
+          </el-table-column>
+
+          <el-table-column label="上传速率" width="125">
+            <template #default="{ row }">
+              <span>↑ {{ formatSpeed(row.upspeed) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="状态 / 入库联动" width="180">
+            <template #default="{ row }">
+              <div style="display: flex; flex-direction: column; gap: 4px; align-items: flex-start;">
+                <el-tag size="small" :type="qbStateMeta(row.state).type">{{ qbStateMeta(row.state).label }}</el-tag>
+                <el-tag v-if="row.job_status" size="small" effect="plain" :type="jobStatusMeta(row.job_status).type">
+                  {{ jobStatusMeta(row.job_status).label }}
+                  <span v-if="row.library_id && libNameMap.get(row.library_id)"> · {{ libNameMap.get(row.library_id) }}</span>
+                </el-tag>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="分类 / 标签" width="145">
+            <template #default="{ row }">
+              <div v-if="row.category" style="font-size: 12px;">分类: {{ row.category }}</div>
+              <div v-if="row.tags" class="muted" style="font-size: 12px;">标签: {{ row.tags }}</div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="操作" width="185" align="right" fixed="right">
+            <template #default="{ row }">
+              <div class="table-actions">
+                <el-button
+                  v-if="isPausedState(row.state)"
+                  size="small"
+                  text
+                  bg
+                  :icon="VideoPlay"
+                  title="继续做种"
+                  @click="resumeTorrent(row)"
+                />
+                <el-button
+                  v-else
+                  size="small"
+                  text
+                  bg
+                  :icon="VideoPause"
+                  title="暂停做种"
+                  @click="pauseTorrent(row)"
+                />
+                <el-button
+                  v-if="row.job_id && row.library_id"
+                  size="small"
+                  type="success"
+                  text
+                  bg
+                  @click="triggerJobScan(row.job_id)"
+                >
+                  扫库
+                </el-button>
+                <el-button size="small" type="danger" text bg :icon="Delete" title="移除" @click="removeTorrent(row)" />
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
+      <!-- Tab 3: PT RSS Subscriptions -->
       <el-tab-pane name="feeds" :label="`PT RSS 订阅 (${feeds.length})`">
         <div class="sub-box" style="display: flex; justify-content: space-between; align-items: center; padding-bottom: 16px; flex-wrap: wrap; gap: 10px;">
           <span class="muted" style="font-size: 13px;">
