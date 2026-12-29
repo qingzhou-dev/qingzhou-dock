@@ -1073,7 +1073,7 @@ func (s *Server) handleAdminBrowseFS(w http.ResponseWriter, r *http.Request) {
 
 	quickRoots := discoverQuickRoots()
 	if reqPath == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" && !isSensitiveSystemPath(home) {
 			reqPath = home
 		} else if len(quickRoots) > 0 {
 			reqPath = quickRoots[0].Path
@@ -1116,9 +1116,13 @@ func (s *Server) handleAdminBrowseFS(w http.ResponseWriter, r *http.Request) {
 		if !showHidden && strings.HasPrefix(name, ".") {
 			continue
 		}
+		entryPath := filepath.Join(absPath, name)
+		if isSensitiveSystemPath(entryPath) {
+			continue
+		}
 		entries = append(entries, dirEntryDTO{
 			Name: name,
-			Path: filepath.Join(absPath, name),
+			Path: entryPath,
 		})
 	}
 	sort.Slice(entries, func(i, j int) bool {
@@ -1230,7 +1234,7 @@ func discoverQuickRoots() []dirEntryDTO {
 	var roots []dirEntryDTO
 	seen := make(map[string]bool)
 	addIfDir := func(label, p string) {
-		if p == "" || seen[p] {
+		if p == "" || seen[p] || isSensitiveSystemPath(p) {
 			return
 		}
 		if st, err := os.Stat(p); err == nil && st.IsDir() {

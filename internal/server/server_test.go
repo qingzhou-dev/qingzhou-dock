@@ -787,6 +787,52 @@ func TestISOStreamingManifestAndRange(t *testing.T) {
 	}
 }
 
+func TestAdminBrowseFSDefaultsAwayFromSensitiveHome(t *testing.T) {
+	t.Setenv("HOME", "/root")
+
+	tmp := t.TempDir()
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "browse.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	store := repository.NewStore(db)
+	ctx := context.Background()
+	tmdb, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := task.NewManager(store, tmdb, imgCache, nil, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	srv := New(store, mgr, tmdb, imgCache, "test-jwt-secret-browse-fs-123456789", tmp)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	setupRes := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/auth/setup", "", map[string]string{
+		"username": "admin", "password": "correct-password-123",
+	}, http.StatusCreated)
+	adminToken := setupRes["access_token"].(string)
+
+	res := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/fs/browse", adminToken, nil, http.StatusOK)
+	currentPath, _ := res["current_path"].(string)
+	if currentPath == "" || isSensitiveSystemPath(currentPath) {
+		t.Fatalf("expected non-sensitive default current_path, got %q", currentPath)
+	}
+	if roots, ok := res["quick_roots"].([]any); ok {
+		for _, item := range roots {
+			m, _ := item.(map[string]any)
+			p, _ := m["path"].(string)
+			if isSensitiveSystemPath(p) {
+				t.Fatalf("expected quick_roots to exclude sensitive path %q, got %+v", p, roots)
+			}
+		}
+	}
+
+	// Explicitly browsing a sensitive directory remains blocked.
+	doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/admin/fs/browse?path=/root", adminToken, nil, http.StatusForbidden)
+}
+
 func doJSON(t *testing.T, client *http.Client, method, urlStr, bearer string, body any, expectStatus int) map[string]any {
 	t.Helper()
 	var rdr *bytes.Reader
