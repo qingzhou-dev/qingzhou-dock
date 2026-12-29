@@ -106,6 +106,7 @@ func TestRSSPollDedupeProgressAndAutoScan(t *testing.T) {
 
 	var qbMu sync.Mutex
 	addedTorrents := 0
+	var lastAddedSavePath, lastAddedAutoTMM string
 	qbTorrents := make(map[string]qbittorrent.Torrent)
 	qbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -124,6 +125,8 @@ func TestRSSPollDedupeProgressAndAutoScan(t *testing.T) {
 			_ = f.Close()
 			qbMu.Lock()
 			addedTorrents++
+			lastAddedSavePath = r.FormValue("savepath")
+			lastAddedAutoTMM = r.FormValue("autoTMM")
 			h := t1Hash
 			if string(b) == string(t2Bytes) {
 				h = t2Hash
@@ -210,6 +213,12 @@ func TestRSSPollDedupeProgressAndAutoScan(t *testing.T) {
 	}
 	if res2.Queued != 1 || addedTorrents != 1 {
 		t.Fatalf("expected 1 queued download, got res=%+v added=%d", res2, addedTorrents)
+	}
+	qbMu.Lock()
+	gotSavePath, gotAutoTMM := lastAddedSavePath, lastAddedAutoTMM
+	qbMu.Unlock()
+	if gotSavePath != "/downloads" || gotAutoTMM != "false" {
+		t.Fatalf("expected default savepath=/downloads and autoTMM=false, got savepath=%q autoTMM=%q", gotSavePath, gotAutoTMM)
 	}
 
 	// Polling again must NOT re-push pt-101.

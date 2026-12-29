@@ -936,13 +936,16 @@ function isPausedState(state: string): boolean {
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="联动目标" width="210">
+          <el-table-column label="联动目标" min-width="230">
             <template #default="{ row }">
               <div style="font-size: 13px;">
                 媒体库：<strong>{{ row.library_id ? libNameMap.get(row.library_id) || `#${row.library_id}` : '仅下载不自动扫库' }}</strong>
               </div>
               <div class="muted" style="font-size: 12px;">
                 qB 分类：{{ row.qb_category || '(默认)' }} · 标签：{{ row.qb_tags || 'qingzhou' }}
+              </div>
+              <div class="muted mono" style="font-size: 12px; word-break: break-all;">
+                目录：{{ row.qb_save_path || qbForm.qb_default_save_path || '(qB 默认)' }}
               </div>
             </template>
           </el-table-column>
@@ -1189,7 +1192,7 @@ function isPausedState(state: string): boolean {
 
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="qB 保存路径（留空走分类或默认路径）">
+            <el-form-item label="qB 保存路径（填写后强制生效；留空走默认路径）">
               <el-input v-model="feedForm.qb_save_path" placeholder="例如：/downloads/movies" />
             </el-form-item>
           </el-col>

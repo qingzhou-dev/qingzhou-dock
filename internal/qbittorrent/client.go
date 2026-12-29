@@ -392,6 +392,9 @@ func writeAddOptionFields(mw *multipart.Writer, opts AddOptions) {
 		_ = mw.WriteField("category", cat)
 	}
 	if sp := strings.TrimSpace(opts.SavePath); sp != "" {
+		// Explicitly disable AutoTMM so qBittorrent honors savepath instead of overriding it
+		// with the category's or global default path when AutoTMM is enabled by default.
+		_ = mw.WriteField("autoTMM", "false")
 		_ = mw.WriteField("savepath", sp)
 	}
 	if tags := strings.TrimSpace(opts.Tags); tags != "" {

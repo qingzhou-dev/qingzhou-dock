@@ -14,7 +14,7 @@ func TestClientAuthRetryUploadAndV4Fallback(t *testing.T) {
 	var loginCalls atomic.Int32
 	var stopCalls atomic.Int32
 	var pauseCalls atomic.Int32
-	var addedCategory, addedTags, addedStopped, addedPaused, addedFilename string
+	var addedCategory, addedTags, addedSavePath, addedAutoTMM, addedStopped, addedPaused, addedFilename string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -37,6 +37,8 @@ func TestClientAuthRetryUploadAndV4Fallback(t *testing.T) {
 			}
 			addedCategory = r.FormValue("category")
 			addedTags = r.FormValue("tags")
+			addedSavePath = r.FormValue("savepath")
+			addedAutoTMM = r.FormValue("autoTMM")
 			addedStopped = r.FormValue("stopped")
 			addedPaused = r.FormValue("paused")
 			f, hdr, err := r.FormFile("torrents")
@@ -86,13 +88,25 @@ func TestClientAuthRetryUploadAndV4Fallback(t *testing.T) {
 	}
 	if err := cli.AddTorrentBytes(ctx, "movie.torrent", []byte("TORRENT-BYTES"), AddOptions{
 		Category: "movies",
+		SavePath: "/downloads/movies",
 		Tags:     "qingzhou",
 		Paused:   true,
 	}); err != nil {
 		t.Fatalf("AddTorrentBytes: %v", err)
 	}
-	if addedCategory != "movies" || addedTags != "qingzhou" || addedStopped != "true" || addedPaused != "true" || addedFilename != "movie.torrent" {
-		t.Fatalf("unexpected add form fields: cat=%q tags=%q stopped=%q paused=%q file=%q", addedCategory, addedTags, addedStopped, addedPaused, addedFilename)
+	if addedCategory != "movies" || addedSavePath != "/downloads/movies" || addedAutoTMM != "false" || addedTags != "qingzhou" || addedStopped != "true" || addedPaused != "true" || addedFilename != "movie.torrent" {
+		t.Fatalf("unexpected add form fields: cat=%q savepath=%q autoTMM=%q tags=%q stopped=%q paused=%q file=%q", addedCategory, addedSavePath, addedAutoTMM, addedTags, addedStopped, addedPaused, addedFilename)
+	}
+
+	// Without SavePath, autoTMM must be omitted so qBittorrent can use category/default AutoTMM.
+	if err := cli.AddTorrentBytes(ctx, "movie.torrent", []byte("TORRENT-BYTES"), AddOptions{
+		Category: "movies",
+		Tags:     "qingzhou",
+	}); err != nil {
+		t.Fatalf("AddTorrentBytes without savepath: %v", err)
+	}
+	if addedSavePath != "" || addedAutoTMM != "" {
+		t.Fatalf("expected empty savepath and autoTMM when SavePath unset, got savepath=%q autoTMM=%q", addedSavePath, addedAutoTMM)
 	}
 
 	if err := cli.PauseTorrents(ctx, "ABC"); err != nil {
