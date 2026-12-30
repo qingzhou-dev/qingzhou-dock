@@ -623,6 +623,129 @@ func TestPickBestSearchResultWordBoundary(t *testing.T) {
 	if !containsQueryWord("流浪地球2：太空电梯", "流浪地球") {
 		t.Fatalf("expected CJK substring match to remain enabled")
 	}
+	best := pickBestSearchResult(results, "Leon", 1994, false)
+	if best == nil || best.TMDBID != 101 {
+		t.Fatalf("expected accent-folded 'Leon' to pick TMDB #101 over #890770, got %+v", best)
+	}
+}
+
+func TestRescrapeRematchesAutoMatchedMovie(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	mediaRoot := filepath.Join(tmp, "media")
+	mediaDir := filepath.Join(mediaRoot, "这个杀手不太冷.Leon.1994.Extended.Remastered.BluRay.1080p.x265.10bit.2Audio.MNHD-FRDS")
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	videoPath := filepath.Join(mediaDir, "Leon.1994.Extended.Remastered.BluRay.1080p.x265.10bit.2Audio.MNHD-FRDS.mkv")
+	if err := os.WriteFile(videoPath, []byte("fake video content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeTMDB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search/movie":
+			q := r.URL.Query().Get("query")
+			if q == "这个杀手不太冷" || strings.EqualFold(q, "Leon") {
+				_, _ = w.Write([]byte(`{"results":[{"id":101,"title":"这个杀手不太冷","original_title":"Léon","release_date":"1994-09-14"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		case "/movie/101":
+			_, _ = w.Write([]byte(`{"id":101,"title":"这个杀手不太冷","original_title":"Léon","release_date":"1994-09-14"}`))
+		case "/movie/890770":
+			_, _ = w.Write([]byte(`{"id":890770,"title":"伦纳德·马尔廷精选加拿大国家电影局动画集","original_title":"Leonard Maltin's Animation Favorites from the Film Board of Canada","release_date":"1994-06-01"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fakeTMDB.Close()
+
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := repository.NewStore(db)
+
+	mount, err := store.CreateMount(ctx, &model.StorageMount{
+		Name: "local", DriverType: model.DriverLocal, BasePath: mediaRoot,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := store.CreateLibrary(ctx, &model.Library{
+		Name: "电影", MediaType: model.MediaTypeMixed, MountID: mount.ID, RootPaths: []string{""},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.SetSettings(ctx, map[string]string{
+		"tmdb_api_key":      "test-key",
+		"tmdb_api_base_url": fakeTMDB.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tmdbClient, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := NewManager(store, tmdbClient, imgCache, &stubProber{}, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	// Initial scan creates the item, then simulate an earlier wrong auto-match (TMDB #890770).
+	tk1, err := mgr.EnqueueLibraryScan(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk1.ID)
+
+	items, _, err := store.ListMediaItems(ctx, repository.ItemFilter{LibraryID: lib.ID})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("expected 1 movie, got %+v (%v)", items, err)
+	}
+	wrongID := int64(890770)
+	if err := store.UpdateMediaItemMetadata(ctx, items[0].ID, &model.MediaItem{
+		Title: "伦纳德·马尔廷精选加拿大国家电影局动画集", TMDBID: &wrongID, MatchStatus: model.MatchMatched,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Force rescrape must re-search and correct the auto-matched item from #890770 to #101.
+	tk2, err := mgr.EnqueueLibraryRescan(ctx, lib.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk2.ID)
+
+	updated, err := store.GetMediaItem(ctx, items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.TMDBID == nil || *updated.TMDBID != 101 || updated.Title != "这个杀手不太冷" {
+		t.Fatalf("expected force rescrape to rematch #890770 -> #101, got %+v", updated)
+	}
+
+	// Manual binding must still be preserved on force rescrape.
+	if err := store.UpdateMediaItemMetadata(ctx, items[0].ID, &model.MediaItem{
+		Title: "手动绑定标题", TMDBID: &wrongID, MatchStatus: model.MatchManual,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tk3, err := mgr.EnqueueLibraryRescan(ctx, lib.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk3.ID)
+
+	manualAfter, err := store.GetMediaItem(ctx, items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manualAfter.TMDBID == nil || *manualAfter.TMDBID != 890770 || manualAfter.MatchStatus != model.MatchManual {
+		t.Fatalf("expected manual binding to be preserved on force rescrape, got %+v", manualAfter)
+	}
 }
 
 func waitForTask(t *testing.T, store *repository.Store, taskID int64) {

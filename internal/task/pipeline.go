@@ -408,20 +408,9 @@ func (m *Manager) resolveMovieItem(
 			}
 			return existingItem, nil
 		}
-		if existingItem.MatchStatus == model.MatchMatched {
-			if strings.HasPrefix(existingItem.IMDBID, "metatube:") && m.metatube != nil {
-				pid := strings.TrimPrefix(existingItem.IMDBID, "metatube:")
-				if details, err := m.metatube.GetMovie(ctx, pid); err == nil {
-					return m.createOrUpdateMovieFromMetaTube(ctx, lib.ID, existingItem.ID, details, model.MatchMatched)
-				}
-			} else if existingItem.TMDBID != nil {
-				if details, err := m.tmdb.GetMovie(ctx, *existingItem.TMDBID); err == nil {
-					return m.createOrUpdateMovieFromTMDB(ctx, lib.ID, existingItem.ID, details, model.MatchMatched)
-				}
-			}
-			return existingItem, nil
-		}
-		// MatchLocal or MatchUnmatched (or missing external ID): try MetaTube for catalog codes first, then TMDB.
+		// MatchMatched (auto), MatchLocal, or MatchUnmatched: re-parse & re-match on forceRescrape
+		// so previously mis-matched items are corrected after scraper updates.
+		// (MatchManual above always preserves the user's explicit binding.)
 		if parsed.TMDBID == nil && parsed.Code != "" && m.metatube != nil && m.metatube.Enabled() {
 			if matched, ok := m.tryScrapeMovieWithMetaTube(ctx, lib.ID, existingItem.ID, parsed.Code, src.RelPath, model.MatchMatched); ok {
 				return matched, nil
@@ -439,6 +428,18 @@ func (m *Manager) resolveMovieItem(
 			_ = m.store.SetMediaItemMatchStatus(ctx, existingItem.ID, model.MatchUnmatched)
 			if refreshed, gErr := m.store.GetMediaItem(ctx, existingItem.ID); gErr == nil {
 				return refreshed, nil
+			}
+		} else if !hadCandidates && existingItem.MatchStatus == model.MatchMatched {
+			// Transient empty/failed search: keep and refresh existing auto-match.
+			if strings.HasPrefix(existingItem.IMDBID, "metatube:") && m.metatube != nil {
+				pid := strings.TrimPrefix(existingItem.IMDBID, "metatube:")
+				if details, err := m.metatube.GetMovie(ctx, pid); err == nil {
+					return m.createOrUpdateMovieFromMetaTube(ctx, lib.ID, existingItem.ID, details, model.MatchMatched)
+				}
+			} else if existingItem.TMDBID != nil {
+				if details, err := m.tmdb.GetMovie(ctx, *existingItem.TMDBID); err == nil {
+					return m.createOrUpdateMovieFromTMDB(ctx, lib.ID, existingItem.ID, details, model.MatchMatched)
+				}
 			}
 		}
 		return existingItem, nil
@@ -724,12 +725,6 @@ func (m *Manager) findOrCreateSeries(
 			}
 			return existingSeries, nil
 		}
-		if existingSeries.MatchStatus == model.MatchMatched && existingSeries.TMDBID != nil {
-			if details, err := m.tmdb.GetSeries(ctx, *existingSeries.TMDBID); err == nil {
-				return m.createOrUpdateSeriesFromTMDB(ctx, lib.ID, existingSeries.ID, details, model.MatchMatched)
-			}
-			return existingSeries, nil
-		}
 		matchedTMDBID, hadCandidates := m.lookupSeriesTMDBID(ctx, parsed, src.RelPath)
 		if matchedTMDBID != nil {
 			if details, err := m.tmdb.GetSeries(ctx, *matchedTMDBID); err == nil {
@@ -739,6 +734,10 @@ func (m *Manager) findOrCreateSeries(
 			_ = m.store.SetMediaItemMatchStatus(ctx, existingSeries.ID, model.MatchUnmatched)
 			if refreshed, gErr := m.store.GetMediaItem(ctx, existingSeries.ID); gErr == nil {
 				return refreshed, nil
+			}
+		} else if !hadCandidates && existingSeries.MatchStatus == model.MatchMatched && existingSeries.TMDBID != nil {
+			if details, err := m.tmdb.GetSeries(ctx, *existingSeries.TMDBID); err == nil {
+				return m.createOrUpdateSeriesFromTMDB(ctx, lib.ID, existingSeries.ID, details, model.MatchMatched)
 			}
 		}
 		return existingSeries, nil
@@ -1410,18 +1409,46 @@ func containsQueryWord(haystack, needle string) bool {
 	}
 }
 
+func foldLatinAccents(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case 'à', 'á', 'â', 'ã', 'ä', 'å':
+			b.WriteByte('a')
+		case 'ç':
+			b.WriteByte('c')
+		case 'è', 'é', 'ê', 'ë':
+			b.WriteByte('e')
+		case 'ì', 'í', 'î', 'ï':
+			b.WriteByte('i')
+		case 'ñ':
+			b.WriteByte('n')
+		case 'ò', 'ó', 'ô', 'õ', 'ö':
+			b.WriteByte('o')
+		case 'ù', 'ú', 'û', 'ü':
+			b.WriteByte('u')
+		case 'ý', 'ÿ':
+			b.WriteByte('y')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func pickBestSearchResult(results []scraper.SearchResult, query string, year int, isCatalogCode bool) *scraper.SearchResult {
 	if len(results) == 0 {
 		return nil
 	}
-	qLower := strings.ToLower(strings.TrimSpace(query))
+	qLower := foldLatinAccents(strings.ToLower(strings.TrimSpace(query)))
 	bestIdx := 0
 	bestScore := -1000
 
 	for i, r := range results {
 		score := 0
-		tLower := strings.ToLower(r.Title)
-		origLower := strings.ToLower(r.OriginalTitle)
+		tLower := foldLatinAccents(strings.ToLower(r.Title))
+		origLower := foldLatinAccents(strings.ToLower(r.OriginalTitle))
 		if tLower == qLower || origLower == qLower {
 			score += 50
 		} else if isCatalogCode && codeMatchesNormalized(qLower, tLower, origLower) {
