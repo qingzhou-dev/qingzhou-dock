@@ -53,6 +53,7 @@ const tmdbIncludeAdult = ref(false)
 const tmdbResults = ref<TMDBSearchResult[]>([])
 const mtResults = ref<MetaTubeSearchResult[]>([])
 const searching = ref(false)
+const bindingTarget = ref<string | null>(null)
 
 // Manual edit dialog
 const editItem = ref<MediaItem | null>(null)
@@ -242,6 +243,7 @@ function openReidentify(item: MediaItem) {
   searchSource.value = item.item_type === 'movie' && looksLikeCatalogCode(tmdbQuery.value) ? 'metatube' : 'tmdb'
   tmdbResults.value = []
   mtResults.value = []
+  bindingTarget.value = null
 }
 
 async function doReidentifySearch() {
@@ -261,7 +263,9 @@ async function doReidentifySearch() {
 }
 
 async function bindTMDB(tmdbId: number) {
-  if (!activeItem.value) return
+  if (!activeItem.value || bindingTarget.value) return
+  const key = `tmdb:${tmdbId}`
+  bindingTarget.value = key
   try {
     await api.reidentifyItem(activeItem.value.id, { tmdb_id: tmdbId })
     ElMessage.success(`条目 "${activeItem.value.title}" 已绑定 TMDB #${tmdbId}`)
@@ -269,11 +273,15 @@ async function bindTMDB(tmdbId: number) {
     await load()
   } catch (e: any) {
     ElMessage.error(e.message)
+  } finally {
+    bindingTarget.value = null
   }
 }
 
 async function bindMetaTube(providerId: string) {
-  if (!activeItem.value) return
+  if (!activeItem.value || bindingTarget.value) return
+  const key = `mt:${providerId}`
+  bindingTarget.value = key
   try {
     await api.reidentifyItem(activeItem.value.id, { metatube_id: providerId })
     ElMessage.success(`条目 "${activeItem.value.title}" 已通过 MetaTube 绑定 (${providerId})`)
@@ -281,6 +289,8 @@ async function bindMetaTube(providerId: string) {
     await load()
   } catch (e: any) {
     ElMessage.error(e.message)
+  } finally {
+    bindingTarget.value = null
   }
 }
 
@@ -721,7 +731,7 @@ function creditLabel(t: string): string {
     </el-dialog>
 
     <!-- Reidentify Dialog (TMDB / MetaTube) -->
-    <el-dialog :model-value="Boolean(activeItem)" :title="`重新匹配元数据：${activeItem?.title || ''}`" width="760px" @close="activeItem = null">
+    <el-dialog :model-value="Boolean(activeItem)" :title="`重新匹配元数据：${activeItem?.title || ''}`" width="760px" :close-on-click-modal="!bindingTarget" @close="activeItem = null; bindingTarget = null">
       <div style="display: flex; gap: 10px; margin-bottom: 14px; align-items: center; flex-wrap: wrap;">
         <el-radio-group v-model="searchSource" size="small">
           <el-radio-button value="tmdb">TMDB</el-radio-button>
@@ -765,7 +775,15 @@ function creditLabel(t: string): string {
         <el-table-column prop="tmdb_id" label="TMDB ID" width="100" />
         <el-table-column label="操作" width="110" align="right">
           <template #default="{ row }">
-            <el-button type="primary" text bg size="small" @click="bindTMDB(row.tmdb_id)">绑定此条目</el-button>
+            <el-button
+              type="primary"
+              text
+              bg
+              size="small"
+              :loading="bindingTarget === `tmdb:${row.tmdb_id}`"
+              :disabled="bindingTarget !== null && bindingTarget !== `tmdb:${row.tmdb_id}`"
+              @click="bindTMDB(row.tmdb_id)"
+            >绑定此条目</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -794,7 +812,15 @@ function creditLabel(t: string): string {
         </el-table-column>
         <el-table-column label="操作" width="120" align="right">
           <template #default="{ row }">
-            <el-button type="primary" text bg size="small" @click="bindMetaTube(row.provider_id)">绑定此条目</el-button>
+            <el-button
+              type="primary"
+              text
+              bg
+              size="small"
+              :loading="bindingTarget === `mt:${row.provider_id}`"
+              :disabled="bindingTarget !== null && bindingTarget !== `mt:${row.provider_id}`"
+              @click="bindMetaTube(row.provider_id)"
+            >绑定此条目</el-button>
           </template>
         </el-table-column>
       </el-table>

@@ -818,13 +818,13 @@ func (m *Manager) ReidentifyItem(ctx context.Context, itemID, tmdbID int64) (*mo
 		if err != nil {
 			return nil, err
 		}
-		return m.createOrUpdateMovieFromTMDB(ctx, item.LibraryID, item.ID, details, model.MatchManual)
+		return m.createOrUpdateMovieFromTMDBWithOptions(ctx, item.LibraryID, item.ID, details, model.MatchManual, true)
 	case model.ItemSeries:
 		details, err := m.tmdb.GetSeries(ctx, tmdbID)
 		if err != nil {
 			return nil, err
 		}
-		updated, err := m.createOrUpdateSeriesFromTMDB(ctx, item.LibraryID, item.ID, details, model.MatchManual)
+		updated, err := m.createOrUpdateSeriesFromTMDBWithOptions(ctx, item.LibraryID, item.ID, details, model.MatchManual, true)
 		if err != nil {
 			return nil, err
 		}
@@ -1024,6 +1024,10 @@ func (m *Manager) refreshSeriesChildrenMetadata(ctx context.Context, series *mod
 }
 
 func (m *Manager) createOrUpdateMovieFromTMDB(ctx context.Context, libraryID, existingID int64, d *scraper.MovieDetails, status model.MatchStatus) (*model.MediaItem, error) {
+	return m.createOrUpdateMovieFromTMDBWithOptions(ctx, libraryID, existingID, d, status, false)
+}
+
+func (m *Manager) createOrUpdateMovieFromTMDBWithOptions(ctx context.Context, libraryID, existingID int64, d *scraper.MovieDetails, status model.MatchStatus, asyncSecondaryImages bool) (*model.MediaItem, error) {
 	poster := m.cacheTMDBImage(ctx, "posters", fmt.Sprintf("movie_%d", d.TMDBID), d.PosterPath)
 	backdrop := m.cacheTMDBImage(ctx, "backdrops", fmt.Sprintf("movie_%d", d.TMDBID), d.BackdropPath)
 	tmdbID := d.TMDBID
@@ -1061,11 +1065,15 @@ func (m *Manager) createOrUpdateMovieFromTMDB(ctx context.Context, libraryID, ex
 		return nil, err
 	}
 
-	m.syncGenresCreditsAndCollection(ctx, saved.ID, d.Genres, d.Credits, d.Collection)
+	m.syncGenresCreditsAndCollectionWithOptions(ctx, saved.ID, d.Genres, d.Credits, d.Collection, asyncSecondaryImages)
 	return saved, nil
 }
 
 func (m *Manager) createOrUpdateSeriesFromTMDB(ctx context.Context, libraryID, existingID int64, d *scraper.SeriesDetails, status model.MatchStatus) (*model.MediaItem, error) {
+	return m.createOrUpdateSeriesFromTMDBWithOptions(ctx, libraryID, existingID, d, status, false)
+}
+
+func (m *Manager) createOrUpdateSeriesFromTMDBWithOptions(ctx context.Context, libraryID, existingID int64, d *scraper.SeriesDetails, status model.MatchStatus, asyncSecondaryImages bool) (*model.MediaItem, error) {
 	poster := m.cacheTMDBImage(ctx, "posters", fmt.Sprintf("series_%d", d.TMDBID), d.PosterPath)
 	backdrop := m.cacheTMDBImage(ctx, "backdrops", fmt.Sprintf("series_%d", d.TMDBID), d.BackdropPath)
 	tmdbID := d.TMDBID
@@ -1102,11 +1110,15 @@ func (m *Manager) createOrUpdateSeriesFromTMDB(ctx context.Context, libraryID, e
 		return nil, err
 	}
 
-	m.syncGenresCreditsAndCollection(ctx, saved.ID, d.Genres, d.Credits, nil)
+	m.syncGenresCreditsAndCollectionWithOptions(ctx, saved.ID, d.Genres, d.Credits, nil, asyncSecondaryImages)
 	return saved, nil
 }
 
 func (m *Manager) syncGenresCreditsAndCollection(ctx context.Context, itemID int64, genres []scraper.GenreInfo, credits []scraper.CreditInfo, col *scraper.CollectionInfo) {
+	m.syncGenresCreditsAndCollectionWithOptions(ctx, itemID, genres, credits, col, false)
+}
+
+func (m *Manager) syncGenresCreditsAndCollectionWithOptions(ctx context.Context, itemID int64, genres []scraper.GenreInfo, credits []scraper.CreditInfo, col *scraper.CollectionInfo, asyncImages bool) {
 	if len(genres) > 0 {
 		gModels := make([]model.Genre, 0, len(genres))
 		for _, g := range genres {
@@ -1123,7 +1135,10 @@ func (m *Manager) syncGenresCreditsAndCollection(ctx context.Context, itemID int
 	if len(credits) > 0 {
 		var creditModels []model.MediaCredit
 		for _, c := range credits {
-			profile := m.cacheTMDBImage(ctx, "persons", fmt.Sprintf("person_%d", c.TMDBPersonID), c.ProfilePath)
+			profile := ""
+			if !asyncImages {
+				profile = m.cacheTMDBImage(ctx, "persons", fmt.Sprintf("person_%d", c.TMDBPersonID), c.ProfilePath)
+			}
 			person, err := m.store.UpsertPerson(ctx, &model.Person{
 				TMDBPersonID: c.TMDBPersonID,
 				Name:         c.Name,
@@ -1145,8 +1160,11 @@ func (m *Manager) syncGenresCreditsAndCollection(ctx context.Context, itemID int
 	}
 
 	if col != nil && col.TMDBCollectionID > 0 {
-		cPoster := m.cacheTMDBImage(ctx, "collections", fmt.Sprintf("col_%d_poster", col.TMDBCollectionID), col.PosterPath)
-		cBackdrop := m.cacheTMDBImage(ctx, "collections", fmt.Sprintf("col_%d_backdrop", col.TMDBCollectionID), col.BackdropPath)
+		var cPoster, cBackdrop string
+		if !asyncImages {
+			cPoster = m.cacheTMDBImage(ctx, "collections", fmt.Sprintf("col_%d_poster", col.TMDBCollectionID), col.PosterPath)
+			cBackdrop = m.cacheTMDBImage(ctx, "collections", fmt.Sprintf("col_%d_backdrop", col.TMDBCollectionID), col.BackdropPath)
+		}
 		_ = m.store.UpsertCollectionAndLink(ctx, &model.Collection{
 			TMDBCollectionID: col.TMDBCollectionID,
 			Name:             col.Name,
@@ -1154,6 +1172,53 @@ func (m *Manager) syncGenresCreditsAndCollection(ctx context.Context, itemID int
 			PosterPath:       cPoster,
 			BackdropPath:     cBackdrop,
 		}, itemID, 0)
+	}
+
+	if asyncImages && (len(credits) > 0 || (col != nil && col.TMDBCollectionID > 0)) {
+		creditsCopy := append([]scraper.CreditInfo(nil), credits...)
+		var colCopy *scraper.CollectionInfo
+		if col != nil {
+			cp := *col
+			colCopy = &cp
+		}
+		baseCtx := m.ctx
+		if baseCtx == nil {
+			baseCtx = context.WithoutCancel(ctx)
+		}
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			bgCtx, cancel := context.WithTimeout(baseCtx, 5*time.Minute)
+			defer cancel()
+			for _, c := range creditsCopy {
+				if c.ProfilePath == "" {
+					continue
+				}
+				profile := m.cacheTMDBImage(bgCtx, "persons", fmt.Sprintf("person_%d", c.TMDBPersonID), c.ProfilePath)
+				if profile == "" {
+					continue
+				}
+				_, _ = m.store.UpsertPerson(bgCtx, &model.Person{
+					TMDBPersonID: c.TMDBPersonID,
+					Name:         c.Name,
+					OriginalName: c.OriginalName,
+					ProfilePath:  profile,
+				})
+			}
+			if colCopy != nil && colCopy.TMDBCollectionID > 0 {
+				cPoster := m.cacheTMDBImage(bgCtx, "collections", fmt.Sprintf("col_%d_poster", colCopy.TMDBCollectionID), colCopy.PosterPath)
+				cBackdrop := m.cacheTMDBImage(bgCtx, "collections", fmt.Sprintf("col_%d_backdrop", colCopy.TMDBCollectionID), colCopy.BackdropPath)
+				if cPoster != "" || cBackdrop != "" {
+					_ = m.store.UpsertCollectionAndLink(bgCtx, &model.Collection{
+						TMDBCollectionID: colCopy.TMDBCollectionID,
+						Name:             colCopy.Name,
+						Overview:         colCopy.Overview,
+						PosterPath:       cPoster,
+						BackdropPath:     cBackdrop,
+					}, itemID, 0)
+				}
+			}
+		}()
 	}
 }
 
