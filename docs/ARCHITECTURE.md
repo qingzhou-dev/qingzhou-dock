@@ -114,7 +114,7 @@ flowchart TD
 | `user_library_permissions` | `user_id`, `library_id`, `can_access`（家庭成员媒体库可见权限隔离） |
 | `playback_tokens` | `id`, `user_id`, `source_id`, `token_hash`, `expires_at`（供外部/原生播放器免 Cookie 拉流） |
 | `storage_mounts` | `id`, `name`, `driver_type (local/webdav/alist)`, `base_path`, `config_json`, `redirect_enabled` |
-| `libraries` | `id`, `name`, `media_type (movie/tv/anime)`, `mount_id`, `root_paths_json`, `scan_cron`, `scraper_config_json` |
+| `libraries` | `id`, `name`, `media_type (movie/tv/anime/mixed)`, `mount_id`, `root_paths_json`, `scan_cron`, `scraper_config_json` |
 | `media_items` | `id`, `library_id`, `item_type (movie/series/season/episode)`, `parent_id`, `season_number`, `episode_number`, `title`, `original_title`, `sort_title`, `overview`, `release_date`, `runtime_sec`, `rating`, `tmdb_id`, `imdb_id`, `poster_path`, `backdrop_path`, `locked_fields_json`, `match_status` |
 | `media_items_fts` | SQLite FTS5 虚拟表（索引 `title`, `original_title`, `overview`） |
 | `media_sources` | `id`, `media_item_id`, `mount_id`, `rel_path`, `source_type (file/bdmv/iso)`, `source_role (main/extra/sample/trailer)`, `edition`, `file_size`, `fingerprint`, `mtime_unix`, `container`, `duration_sec`, `width`, `height`, `video_codec`, `hdr_type`, `is_missing` |

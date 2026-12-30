@@ -15,8 +15,21 @@ var (
 	tmdbTagRe     = regexp.MustCompile(`(?i)[\{\[]tmdb[-=](\d+)[\}\]]`)
 	cnEpisodeRe   = regexp.MustCompile(`第\s*(\d{1,4})\s*[集话話]`)
 	cnSeasonRe    = regexp.MustCompile(`第\s*(\d{1,3})\s*季`)
-	seasonDirRe   = regexp.MustCompile(`(?i)^(?:season|series|s)[\s._-]*(\d{1,3})$|^specials$`)
-	pureEpTitleRe = regexp.MustCompile(`(?i)^(?:s\d+e\d+|ep?\d+|\d{1,4})$`)
+	seasonDirRe       = regexp.MustCompile(`(?i)^(?:season|series|s)[\s._-]*(\d{1,3})$|^specials$`)
+	pureEpTitleRe     = regexp.MustCompile(`(?i)^(?:s\d+e\d+|ep?\d+|\d{1,4})$`)
+	hanRe             = regexp.MustCompile(`\p{Han}`)
+	leadingCJKTitleRe = regexp.MustCompile(`^(\p{Han}[\p{Han}\d·：:！!？?、，,]*)[._\s-]+(.+)$`)
+
+	cjkNoisePrefixes = map[string]bool{
+		"国语": true, "粤语": true, "台配": true, "双语": true, "多语": true,
+		"国粤": true, "国粤双语": true, "中字": true, "中文字幕": true, "简中": true,
+		"繁中": true, "简繁": true, "简繁中字": true, "双语字幕": true, "特效字幕": true,
+		"内嵌": true, "内封": true, "外挂": true, "无删减": true, "未删减": true,
+		"未分级": true, "加长版": true, "导演剪辑版": true, "重制版": true, "修复版": true,
+		"收藏版": true, "高码": true, "高码率": true, "纯享版": true, "抢先版": true,
+		"测试": true, "预告": true, "花絮": true, "合集": true, "全集": true,
+		"完结": true, "更新": true, "首发": true, "压制": true, "原创": true,
+	}
 
 	fc2CodeRe      = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])fc2[-_\s]*(?:ppv[-_\s]*)?(\d{5,8})(?:$|[^a-z0-9])`)
 	heyzoCodeRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])heyzo[-_\s]*(\d{4})(?:$|[^a-z0-9])`)
@@ -38,6 +51,7 @@ var (
 // ParsedMedia holds normalized title, release year, season/episode numbers, and optional explicit TMDB ID.
 type ParsedMedia struct {
 	Title      string
+	AltTitle   string
 	Code       string
 	Year       int
 	Season     int
@@ -46,6 +60,11 @@ type ParsedMedia struct {
 	TMDBID     *int64
 	Edition    string
 	Resolution string
+}
+
+// IsEpisodic reports whether the parsed media contains explicit season or episode markers.
+func (p ParsedMedia) IsEpisodic() bool {
+	return p.HasSeason || p.Episode > 0
 }
 
 // Parse extracts structured identification clues from a relative media path.
@@ -77,7 +96,7 @@ func Parse(mediaType model.MediaType, relPath string) ParsedMedia {
 	}
 
 	// Preserve adult / JAV catalog codes (e.g. FC2-PPV-1234567, JUQ-2023, ABP-123-C) that ptt-go may strip or misread as years/resolutions.
-	if mediaType == model.MediaTypeMovie && res.TMDBID == nil {
+	if (mediaType == model.MediaTypeMovie || (mediaType == model.MediaTypeMixed && !res.IsEpisodic())) && res.TMDBID == nil {
 		code := ExtractAdultCode(stem)
 		if code == "" && dirHint != "" {
 			code = ExtractAdultCode(dirHint)
@@ -93,19 +112,66 @@ func Parse(mediaType model.MediaType, relPath string) ParsedMedia {
 		res.Season = seasonFromDir
 		res.HasSeason = true
 	}
-	if (mediaType == model.MediaTypeTV || mediaType == model.MediaTypeAnime) && res.Episode > 0 && !res.HasSeason {
+	if (mediaType == model.MediaTypeTV || mediaType == model.MediaTypeAnime || mediaType == model.MediaTypeMixed) && res.Episode > 0 && !res.HasSeason {
 		res.Season = 1
 		res.HasSeason = true
 	}
 
 	res.Title = strings.TrimSpace(res.Title)
+	res.AltTitle = strings.TrimSpace(res.AltTitle)
+	if res.AltTitle == res.Title {
+		res.AltTitle = ""
+	}
 	return res
+}
+
+func parsePTTWithCJK(fileName string) (title, altTitle string, info *ptt.TorrentInfo) {
+	info = ptt.Parse(fileName)
+	title = cleanTitle(info.Title)
+
+	// ptt-go strips leading CJK titles in bilingual release names such as
+	// "走马上任.Let's.Go.2026.S01E01..." (treating them as a zh language tag) and
+	// drops "流浪地球" from "流浪地球2.The.Wandering.Earth.II...". Recover the
+	// leading CJK title as primary and keep the parsed Latin title as fallback.
+	if !hanRe.MatchString(title) {
+		if m := leadingCJKTitleRe.FindStringSubmatch(strings.TrimSpace(fileName)); len(m) == 3 {
+			cjk := cleanTitle(m[1])
+			if cjk != "" && !cjkNoisePrefixes[cjk] {
+				rest := strings.TrimSpace(m[2])
+				restInfo := ptt.Parse(rest)
+				restTitle := cleanTitle(restInfo.Title)
+				if restTitle != "" && !pureEpTitleRe.MatchString(restTitle) {
+					altTitle = restTitle
+				} else if title != "" && !pureEpTitleRe.MatchString(title) {
+					altTitle = title
+				}
+				title = cjk
+				if info.Year == 0 && restInfo.Year > 0 {
+					info.Year = restInfo.Year
+				}
+				if len(info.Seasons) == 0 && len(restInfo.Seasons) > 0 {
+					info.Seasons = restInfo.Seasons
+				}
+				if len(info.Episodes) == 0 && len(restInfo.Episodes) > 0 {
+					info.Episodes = restInfo.Episodes
+				}
+				if info.Edition == "" && restInfo.Edition != "" {
+					info.Edition = restInfo.Edition
+				}
+				if info.Resolution == "" && restInfo.Resolution != "" {
+					info.Resolution = restInfo.Resolution
+				}
+			}
+		}
+	}
+	return title, altTitle, info
 }
 
 func mergePTT(base *ParsedMedia, fileName, dirHint string, seasonFromDir int, mediaType model.MediaType) ParsedMedia {
 	out := *base
-	info := ptt.Parse(fileName)
-	out.Title = cleanTitle(info.Title)
+	title, altTitle, info := parsePTTWithCJK(fileName)
+	out.Title = title
+	out.AltTitle = altTitle
 	out.Year = info.Year
 	out.Edition = info.Edition
 	out.Resolution = info.Resolution
@@ -120,9 +186,10 @@ func mergePTT(base *ParsedMedia, fileName, dirHint string, seasonFromDir int, me
 
 	// If file name is just "S01E02" or "E03", pull title & year from parent series directory.
 	if (out.Title == "" || pureEpTitleRe.MatchString(out.Title)) && dirHint != "" {
-		dirInfo := ptt.Parse(preprocessName(dirHint))
-		if dirTitle := cleanTitle(dirInfo.Title); dirTitle != "" {
+		dirTitle, dirAlt, dirInfo := parsePTTWithCJK(preprocessName(dirHint))
+		if dirTitle != "" {
 			out.Title = dirTitle
+			out.AltTitle = dirAlt
 		}
 		if out.Year == 0 && dirInfo.Year > 0 {
 			out.Year = dirInfo.Year
@@ -130,10 +197,11 @@ func mergePTT(base *ParsedMedia, fileName, dirHint string, seasonFromDir int, me
 	}
 
 	// For movies in a named folder (e.g. "Inception (2010)/movie.mkv"), fallback to folder name if title looks generic.
-	if mediaType == model.MediaTypeMovie && dirHint != "" && (out.Title == "" || strings.EqualFold(out.Title, "movie") || strings.EqualFold(out.Title, "bdmv")) {
-		dirInfo := ptt.Parse(preprocessName(dirHint))
-		if dirTitle := cleanTitle(dirInfo.Title); dirTitle != "" {
+	if (mediaType == model.MediaTypeMovie || (mediaType == model.MediaTypeMixed && !out.IsEpisodic())) && dirHint != "" && (out.Title == "" || strings.EqualFold(out.Title, "movie") || strings.EqualFold(out.Title, "bdmv")) {
+		dirTitle, dirAlt, dirInfo := parsePTTWithCJK(preprocessName(dirHint))
+		if dirTitle != "" {
 			out.Title = dirTitle
+			out.AltTitle = dirAlt
 			if out.Year == 0 {
 				out.Year = dirInfo.Year
 			}

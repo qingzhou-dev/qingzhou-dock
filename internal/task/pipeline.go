@@ -228,9 +228,16 @@ func (m *Manager) processDiscoveredSource(
 	parsed := parser.Parse(lib.MediaType, src.RelPath)
 	var item *model.MediaItem
 
-	if lib.MediaType == model.MediaTypeMovie {
+	isMovie := lib.MediaType == model.MediaTypeMovie || (lib.MediaType == model.MediaTypeMixed && !parsed.IsEpisodic())
+	if isMovie {
+		if existingItem != nil && existingItem.ItemType != model.ItemMovie {
+			existingItem = nil
+		}
 		item, err = m.resolveMovieItem(ctx, lib, src, parsed, existingItem, forceRescrape)
 	} else {
+		if existingItem != nil && existingItem.ItemType != model.ItemEpisode {
+			existingItem = nil
+		}
 		item, err = m.resolveEpisodeItem(ctx, lib, src, parsed, existingItem, seriesCache, seasonCache, forceRescrape)
 	}
 	if err != nil {
@@ -487,10 +494,22 @@ func (m *Manager) lookupMovieTMDBID(ctx context.Context, parsed parser.ParsedMed
 		return nil, false
 	}
 	results, err := m.searchMovieForParsed(ctx, parsed, relPath)
-	if err != nil || len(results) == 0 {
+	if err != nil {
 		return nil, false
 	}
-	best := pickBestSearchResult(results, parsed.Title, parsed.Year, parsed.Code != "")
+	query := parsed.Title
+	if len(results) == 0 && parsed.AltTitle != "" && parsed.AltTitle != parsed.Title {
+		if altRes, altErr := m.tmdb.SearchMovie(ctx, parsed.AltTitle, parsed.Year); altErr == nil && len(altRes) > 0 {
+			results = altRes
+			query = parsed.AltTitle
+		} else if altErr != nil {
+			log.Printf("tmdb search movie alt title failed (query=%q year=%d path=%s): %v", parsed.AltTitle, parsed.Year, relPath, altErr)
+		}
+	}
+	if len(results) == 0 {
+		return nil, false
+	}
+	best := pickBestSearchResult(results, query, parsed.Year, parsed.Code != "")
 	if best == nil {
 		return nil, true
 	}
@@ -769,10 +788,19 @@ func (m *Manager) lookupSeriesTMDBID(ctx context.Context, parsed parser.ParsedMe
 		log.Printf("tmdb search tv failed (query=%q year=%d path=%s): %v", parsed.Title, parsed.Year, relPath, err)
 		return nil, false
 	}
+	query := parsed.Title
+	if len(results) == 0 && parsed.AltTitle != "" && parsed.AltTitle != parsed.Title {
+		if altRes, altErr := m.tmdb.SearchTV(ctx, parsed.AltTitle, parsed.Year); altErr == nil && len(altRes) > 0 {
+			results = altRes
+			query = parsed.AltTitle
+		} else if altErr != nil {
+			log.Printf("tmdb search tv alt title failed (query=%q year=%d path=%s): %v", parsed.AltTitle, parsed.Year, relPath, altErr)
+		}
+	}
 	if len(results) == 0 {
 		return nil, false
 	}
-	best := pickBestSearchResult(results, parsed.Title, parsed.Year, false)
+	best := pickBestSearchResult(results, query, parsed.Year, false)
 	if best == nil {
 		return nil, true
 	}

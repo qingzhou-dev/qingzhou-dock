@@ -51,3 +51,115 @@ func TestParseMovieTVAnimeAndTags(t *testing.T) {
 		}
 	}
 }
+
+func TestParseBilingualCJKReleases(t *testing.T) {
+	cases := []struct {
+		name      string
+		mediaType model.MediaType
+		path      string
+		wantTitle string
+		wantAlt   string
+		wantYear  int
+		wantS     int
+		wantE     int
+	}{
+		{
+			name:      "tv bilingual release with dots",
+			mediaType: model.MediaTypeTV,
+			path:      "走马上任.Let's.Go.2026.S01.2160p.WEB-DL.H265.AAC.Clean-AilMWeb/走马上任.Let's.Go.2026.S01E01.2160p.WEB-DL.H265.AAC.Clean-AilMWeb.mkv",
+			wantTitle: "走马上任",
+			wantAlt:   "Let's Go",
+			wantYear:  2026,
+			wantS:     1,
+			wantE:     1,
+		},
+		{
+			name:      "tv bilingual folder fallback",
+			mediaType: model.MediaTypeTV,
+			path:      "走马上任.Let's.Go.2026.S01.2160p.WEB-DL.H265.AAC.Clean-AilMWeb/S01E02.mkv",
+			wantTitle: "走马上任",
+			wantAlt:   "Let's Go",
+			wantYear:  2026,
+			wantS:     1,
+			wantE:     2,
+		},
+		{
+			name:      "movie bilingual with trailing digit",
+			mediaType: model.MediaTypeMovie,
+			path:      "流浪地球2.The.Wandering.Earth.II.2023.2160p.WEB-DL.mkv",
+			wantTitle: "流浪地球2",
+			wantAlt:   "The Wandering Earth II",
+			wantYear:  2023,
+		},
+		{
+			name:      "tv bilingual with chinese season marker",
+			mediaType: model.MediaTypeTV,
+			path:      "庆余年.第二季.Joy.of.Life.2024.S02E01.2160p.mkv",
+			wantTitle: "庆余年",
+			wantAlt:   "Joy of Life",
+			wantYear:  2024,
+			wantS:     2,
+			wantE:     1,
+		},
+		{
+			name:      "cjk only title preserved without alt",
+			mediaType: model.MediaTypeTV,
+			path:      "走马上任.2026.S01E01.2160p.WEB-DL.mkv",
+			wantTitle: "走马上任",
+			wantAlt:   "",
+			wantYear:  2026,
+			wantS:     1,
+			wantE:     1,
+		},
+		{
+			name:      "cjk noise prefix ignored",
+			mediaType: model.MediaTypeMovie,
+			path:      "中文字幕.Inception.2010.1080p.mkv",
+			wantTitle: "Inception",
+			wantAlt:   "",
+			wantYear:  2010,
+		},
+		{
+			name:      "movie bilingual hyphenated english",
+			mediaType: model.MediaTypeTV,
+			path:      "三体.Three-Body.2023.S01E01.2160p.WEB-DL.mkv",
+			wantTitle: "三体",
+			wantAlt:   "Three-Body",
+			wantYear:  2023,
+			wantS:     1,
+			wantE:     1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Parse(tc.mediaType, tc.path)
+			if got.Title != tc.wantTitle || got.AltTitle != tc.wantAlt || got.Year != tc.wantYear || got.Season != tc.wantS || got.Episode != tc.wantE {
+				t.Fatalf("Parse(%q) = %+v, want Title=%q Alt=%q Year=%d S=%d E=%d",
+					tc.path, got, tc.wantTitle, tc.wantAlt, tc.wantYear, tc.wantS, tc.wantE)
+			}
+		})
+	}
+}
+
+func TestParseMixedLibraryDetection(t *testing.T) {
+	movie := Parse(model.MediaTypeMixed, "流浪地球2.The.Wandering.Earth.II.2023.2160p.WEB-DL.mkv")
+	if movie.IsEpisodic() || movie.Title != "流浪地球2" || movie.AltTitle != "The Wandering Earth II" {
+		t.Fatalf("expected non-episodic movie in mixed lib, got %+v", movie)
+	}
+
+	tv := Parse(model.MediaTypeMixed, "走马上任.Let's.Go.2026.S01.2160p.WEB-DL.H265.AAC.Clean-AilMWeb/走马上任.Let's.Go.2026.S01E01.2160p.WEB-DL.H265.AAC.Clean-AilMWeb.mkv")
+	if !tv.IsEpisodic() || tv.Title != "走马上任" || tv.AltTitle != "Let's Go" || tv.Season != 1 || tv.Episode != 1 {
+		t.Fatalf("expected episodic tv in mixed lib, got %+v", tv)
+	}
+
+	cnEp := Parse(model.MediaTypeMixed, "葬送的芙莉莲/第03集.mp4")
+	if !cnEp.IsEpisodic() || cnEp.Title != "葬送的芙莉莲" || cnEp.Season != 1 || cnEp.Episode != 3 {
+		t.Fatalf("expected chinese episode in mixed lib, got %+v", cnEp)
+	}
+
+	jav := Parse(model.MediaTypeMixed, "ABP-123.mp4")
+	if jav.IsEpisodic() || jav.Code != "ABP-123" || jav.Title != "ABP-123" {
+		t.Fatalf("expected catalog code movie in mixed lib, got %+v", jav)
+	}
+}

@@ -44,7 +44,7 @@ function driverTypeLabel(driverType: string): string {
 
 const newLib = ref({
   name: '',
-  media_type: 'movie' as 'movie' | 'tv' | 'anime',
+  media_type: 'mixed' as 'movie' | 'tv' | 'anime' | 'mixed',
   mount_id: undefined as number | undefined,
   root_paths: [] as string[],
   scan_cron: '0 */6 * * *',
@@ -106,6 +106,7 @@ function mediaTypeLabel(t: string): string {
   if (t === 'movie') return '电影'
   if (t === 'tv') return '电视剧'
   if (t === 'anime') return '动漫 / 番剧'
+  if (t === 'mixed') return '混合 (电影 + 剧集)'
   return t
 }
 
@@ -244,7 +245,7 @@ async function removeLibrary(id: number) {
     <div class="page-head">
       <div>
         <h2>存储挂载与媒体库</h2>
-        <p>先添加媒体文件所在的磁盘挂载点，再按内容类型创建独立媒体库</p>
+        <p>先添加媒体文件所在的磁盘挂载点，再创建媒体库（支持单一或电影/剧集混合类型）</p>
       </div>
     </div>
 
@@ -354,6 +355,7 @@ async function removeLibrary(id: number) {
             <el-col :xs="24" :md="5">
               <el-form-item label="内容类型（刮削策略）">
                 <el-select v-model="newLib.media_type" style="width: 100%;">
+                  <el-option label="混合 (电影 + 剧集)" value="mixed" />
                   <el-option label="电影 (movie)" value="movie" />
                   <el-option label="电视剧 (tv)" value="tv" />
                   <el-option label="动漫 / 番剧 (anime)" value="anime" />

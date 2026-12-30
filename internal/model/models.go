@@ -58,6 +58,7 @@ const (
 	MediaTypeMovie MediaType = "movie"
 	MediaTypeTV    MediaType = "tv"
 	MediaTypeAnime MediaType = "anime"
+	MediaTypeMixed MediaType = "mixed"
 )
 
 type Library struct {

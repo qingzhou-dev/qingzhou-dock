@@ -49,6 +49,9 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := ensureMediaItemsLocalStatus(ctx, db); err != nil {
 		return fmt.Errorf("upgrade media_items check constraint: %w", err)
 	}
+	if err := ensureLibrariesMixedType(ctx, db); err != nil {
+		return fmt.Errorf("upgrade libraries check constraint: %w", err)
+	}
 	if err := seedAndBackfillRBAC(ctx, db); err != nil {
 		return fmt.Errorf("seed rbac: %w", err)
 	}
@@ -125,6 +128,52 @@ func ensureMediaItemsLocalStatus(ctx context.Context, db *sql.DB) error {
 		VALUES (new.id, new.title, new.original_title, new.overview);
 	END;
 	INSERT INTO media_items_fts(media_items_fts) VALUES('rebuild');
+	COMMIT;
+	`
+	_, err := db.ExecContext(ctx, upgradeSQL)
+	return err
+}
+
+func ensureLibrariesMixedType(ctx context.Context, db *sql.DB) error {
+	var ddl string
+	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'libraries'`).Scan(&ddl); err != nil {
+		return err
+	}
+	if strings.Contains(ddl, "'mixed'") {
+		return nil
+	}
+
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = OFF;`); err != nil {
+		return err
+	}
+	defer func() { _, _ = db.ExecContext(ctx, `PRAGMA foreign_keys = ON;`) }()
+
+	// Keep legacy_alter_table ON so SQLite does not rewrite foreign keys in child tables
+	// (media_items, scan_tasks, rss_feeds, etc.) to reference libraries_old during rename.
+	if _, err := db.ExecContext(ctx, `PRAGMA legacy_alter_table = ON;`); err != nil {
+		return err
+	}
+	defer func() { _, _ = db.ExecContext(ctx, `PRAGMA legacy_alter_table = OFF;`) }()
+
+	upgradeSQL := `
+	BEGIN TRANSACTION;
+	ALTER TABLE libraries RENAME TO libraries_old;
+	CREATE TABLE libraries_new (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL UNIQUE,
+		media_type TEXT NOT NULL CHECK(media_type IN ('movie', 'tv', 'anime', 'mixed')),
+		mount_id INTEGER NOT NULL REFERENCES storage_mounts(id) ON DELETE RESTRICT,
+		root_paths_json TEXT NOT NULL DEFAULT '[""]',
+		scan_cron TEXT NOT NULL DEFAULT '',
+		watch_enabled INTEGER NOT NULL DEFAULT 1,
+		scraper_config_json TEXT NOT NULL DEFAULT '{}',
+		last_scanned_at DATETIME,
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	);
+	INSERT INTO libraries_new SELECT * FROM libraries_old;
+	DROP TABLE libraries_old;
+	ALTER TABLE libraries_new RENAME TO libraries;
 	COMMIT;
 	`
 	_, err := db.ExecContext(ctx, upgradeSQL)

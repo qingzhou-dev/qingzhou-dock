@@ -31,7 +31,7 @@ export interface StorageMount {
 export interface Library {
   id: number
   name: string
-  media_type: 'movie' | 'tv' | 'anime'
+  media_type: 'movie' | 'tv' | 'anime' | 'mixed'
   mount_id: number
   root_paths: string[]
   scan_cron: string

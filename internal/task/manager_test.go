@@ -519,6 +519,95 @@ func TestIncrementalScanSyncsAddedAndDeletedExternalSubtitles(t *testing.T) {
 	}
 }
 
+func TestMixedLibraryScanAndScrapeBilingualTVAndMovie(t *testing.T) {
+	tmp := t.TempDir()
+	mediaRoot := filepath.Join(tmp, "mixed")
+	tvDir := filepath.Join(mediaRoot, "走马上任.Let's.Go.2026.S01.2160p.WEB-DL.H265.AAC.Clean-AilMWeb")
+	_ = os.MkdirAll(tvDir, 0o755)
+	_ = os.WriteFile(filepath.Join(tvDir, "走马上任.Let's.Go.2026.S01E01.2160p.WEB-DL.H265.AAC.Clean-AilMWeb.mkv"), []byte("ep1-bytes"), 0o644)
+	_ = os.WriteFile(filepath.Join(mediaRoot, "流浪地球2.The.Wandering.Earth.II.2023.2160p.WEB-DL.mkv"), []byte("mv-bytes"), 0o644)
+
+	var searchedTVQuery, searchedMovieQuery string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search/tv":
+			searchedTVQuery = r.URL.Query().Get("query")
+			if searchedTVQuery == "走马上任" {
+				_, _ = w.Write([]byte(`{"results":[{"id":9001,"name":"走马上任","original_name":"走马上任","first_air_date":"2026-01-01","vote_average":8.2}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		case "/tv/9001":
+			_, _ = w.Write([]byte(`{"id":9001,"name":"走马上任","original_name":"走马上任","first_air_date":"2026-01-01","vote_average":8.2,"seasons":[{"season_number":1}]}`))
+		case "/tv/9001/season/1":
+			_, _ = w.Write([]byte(`{"id":9101,"season_number":1,"name":"第 1 季","episodes":[{"id":9201,"season_number":1,"episode_number":1,"name":"第一集"}]}`))
+		case "/search/movie":
+			searchedMovieQuery = r.URL.Query().Get("query")
+			if searchedMovieQuery == "流浪地球2" {
+				_, _ = w.Write([]byte(`{"results":[{"id":842675,"title":"流浪地球2","original_title":"流浪地球2","release_date":"2023-01-22","vote_average":8.0}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		case "/movie/842675":
+			_, _ = w.Write([]byte(`{"id":842675,"title":"流浪地球2","original_title":"流浪地球2","release_date":"2023-01-22","runtime":173,"vote_average":8.0}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	db, err := repository.OpenSQLite(filepath.Join(tmp, "mixed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := repository.NewStore(db)
+	ctx := context.Background()
+
+	mount, err := store.CreateMount(ctx, &model.StorageMount{Name: "local", DriverType: model.DriverLocal, BasePath: mediaRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := store.CreateLibrary(ctx, &model.Library{Name: "综合媒体库", MediaType: model.MediaTypeMixed, MountID: mount.ID, RootPaths: []string{""}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.SetSettings(ctx, map[string]string{
+		"tmdb_api_key":      "test-key",
+		"tmdb_api_base_url": ts.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tmdbClient, _ := scraper.NewTMDBClient(scraper.TMDBConfig{})
+	imgCache, _ := imagecache.NewCache(filepath.Join(tmp, "images"))
+	mgr := NewManager(store, tmdbClient, imgCache, &stubProber{}, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	tk, err := mgr.EnqueueLibraryScan(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTask(t, store, tk.ID)
+
+	if searchedTVQuery != "走马上任" {
+		t.Fatalf("expected TV search query '走马上任', got %q", searchedTVQuery)
+	}
+	if searchedMovieQuery != "流浪地球2" {
+		t.Fatalf("expected Movie search query '流浪地球2', got %q", searchedMovieQuery)
+	}
+
+	movies, _, err := store.ListMediaItems(ctx, repository.ItemFilter{LibraryID: lib.ID, ItemTypes: []model.ItemType{model.ItemMovie}})
+	if err != nil || len(movies) != 1 || movies[0].Title != "流浪地球2" || movies[0].TMDBID == nil || *movies[0].TMDBID != 842675 {
+		t.Fatalf("unexpected movies in mixed library: %+v (%v)", movies, err)
+	}
+	series, _, err := store.ListMediaItems(ctx, repository.ItemFilter{LibraryID: lib.ID, ItemTypes: []model.ItemType{model.ItemSeries}})
+	if err != nil || len(series) != 1 || series[0].Title != "走马上任" || series[0].TMDBID == nil || *series[0].TMDBID != 9001 {
+		t.Fatalf("unexpected series in mixed library: %+v (%v)", series, err)
+	}
+}
+
 func waitForTask(t *testing.T, store *repository.Store, taskID int64) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

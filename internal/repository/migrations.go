@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS storage_mounts (
 CREATE TABLE IF NOT EXISTS libraries (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL UNIQUE,
-	media_type TEXT NOT NULL CHECK(media_type IN ('movie', 'tv', 'anime')),
+	media_type TEXT NOT NULL CHECK(media_type IN ('movie', 'tv', 'anime', 'mixed')),
 	mount_id INTEGER NOT NULL REFERENCES storage_mounts(id) ON DELETE RESTRICT,
 	root_paths_json TEXT NOT NULL DEFAULT '[""]',
 	scan_cron TEXT NOT NULL DEFAULT '',
