@@ -829,7 +829,21 @@ func (m *Manager) ReidentifyItem(ctx context.Context, itemID, tmdbID int64) (*mo
 		if err != nil {
 			return nil, err
 		}
-		_ = m.refreshSeriesChildrenMetadata(ctx, updated)
+		// Refresh season/episode metadata and stills asynchronously so reidentifying a long
+		// TV series does not block the HTTP request and trip reverse-proxy/WriteTimeout limits.
+		baseCtx := m.ctx
+		if baseCtx == nil {
+			baseCtx = context.WithoutCancel(ctx)
+		}
+		m.wg.Add(1)
+		go func(seriesCopy model.MediaItem) {
+			defer m.wg.Done()
+			bgCtx, cancel := context.WithTimeout(baseCtx, 5*time.Minute)
+			defer cancel()
+			if err := m.refreshSeriesChildrenMetadata(bgCtx, &seriesCopy); err != nil {
+				log.Printf("async refresh series children failed (series=%d tmdb=%d): %v", seriesCopy.ID, tmdbID, err)
+			}
+		}(*updated)
 		return updated, nil
 	default:
 		return nil, fmt.Errorf("仅支持对电影或剧集条目执行重新识别（当前类型：%s）", item.ItemType)
@@ -1148,7 +1162,14 @@ func (m *Manager) cacheTMDBImage(ctx context.Context, category, key, tmdbPath st
 	if m.imgCache == nil || tmdbPath == "" {
 		return ""
 	}
-	rawURL := m.tmdb.ImageURL(tmdbPath, "original")
+	size := "original"
+	switch category {
+	case "persons":
+		size = "w500"
+	case "stills":
+		size = "w780"
+	}
+	rawURL := m.tmdb.ImageURL(tmdbPath, size)
 	relKey, err := m.imgCache.EnsureDownloaded(ctx, m.tmdb.HTTPClient(), category, key, rawURL)
 	if err != nil {
 		return ""

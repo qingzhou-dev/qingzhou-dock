@@ -245,7 +245,20 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
   const text = await resp.text()
-  const data = text ? JSON.parse(text) : null
+  let data: any = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      if (!resp.ok) {
+        if (resp.status === 502 || resp.status === 504) {
+          throw new Error(`请求超时或网关异常（HTTP ${resp.status}），请稍后刷新查看或检查反向代理超时设置`)
+        }
+        throw new Error(`请求失败（HTTP ${resp.status}）：服务返回了非 JSON 响应`)
+      }
+      throw new Error(`服务返回了无效的 JSON 响应（HTTP ${resp.status}），请检查反向代理或接口路径配置`)
+    }
+  }
   if (!resp.ok) {
     throw new Error(data?.error || `请求失败（HTTP ${resp.status}）`)
   }
