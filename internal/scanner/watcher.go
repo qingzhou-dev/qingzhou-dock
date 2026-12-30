@@ -4,11 +4,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
 )
+
+const defaultWatchDebounce = 20 * time.Second
 
 // Watcher watches local library directories and triggers debounced callbacks on filesystem changes.
 type Watcher struct {
@@ -24,7 +27,7 @@ type Watcher struct {
 // NewWatcher creates a filesystem watcher with the specified debounce interval.
 func NewWatcher(debounce time.Duration, onChange func(libraryID int64)) (*Watcher, error) {
 	if debounce <= 0 {
-		debounce = 2 * time.Second
+		debounce = defaultWatchDebounce
 	}
 	fw, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -77,12 +80,25 @@ func (w *Watcher) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
+			if !shouldProcessEvent(event) {
+				continue
+			}
 			if event.Has(fsnotify.Create) {
-				if st, err := os.Stat(event.Name); err == nil && st.IsDir() && filepath.Base(event.Name) != "BDMV" {
-					_ = w.watcher.Add(event.Name)
+				if st, err := os.Stat(event.Name); err == nil && st.IsDir() {
+					if filepath.Base(event.Name) == "BDMV" {
+						w.triggerMatchingLibraries(event.Name)
+						continue
+					}
+					if strings.HasPrefix(filepath.Base(event.Name), ".") {
+						continue
+					}
+					if w.addDirTreeAndHasMedia(event.Name) {
+						w.triggerMatchingLibraries(event.Name)
+					}
+					continue
 				}
 			}
-			if event.Has(fsnotify.Create) || event.Has(fsnotify.Write) || event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
+			if isRelevantMediaPath(event.Name) {
 				w.triggerMatchingLibraries(event.Name)
 			}
 		case _, ok := <-w.watcher.Errors:
@@ -91,6 +107,48 @@ func (w *Watcher) Run(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+func shouldProcessEvent(event fsnotify.Event) bool {
+	// Ignore continuous Write events from downloaders; completed files arrive via
+	// Create or Rename (e.g. ".!qB" -> ".mkv") and deletions arrive via Remove.
+	return event.Has(fsnotify.Create) || event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename)
+}
+
+func isRelevantMediaPath(p string) bool {
+	base := filepath.Base(p)
+	if base == "" || base == "." || strings.HasPrefix(base, ".") {
+		return false
+	}
+	if base == "BDMV" {
+		return true
+	}
+	return IsVideoFile(base) || IsSubtitleFile(base)
+}
+
+func (w *Watcher) addDirTreeAndHasMedia(dir string) bool {
+	hasMedia := false
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == "BDMV" {
+				hasMedia = true
+				return filepath.SkipDir
+			}
+			if strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			_ = w.watcher.Add(p)
+			return nil
+		}
+		if isRelevantMediaPath(p) {
+			hasMedia = true
+		}
+		return nil
+	})
+	return hasMedia
 }
 
 func (w *Watcher) triggerMatchingLibraries(changedPath string) {
