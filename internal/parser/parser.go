@@ -194,6 +194,23 @@ func mergePTT(base *ParsedMedia, fileName, dirHint string, seasonFromDir int, me
 		if out.Year == 0 && dirInfo.Year > 0 {
 			out.Year = dirInfo.Year
 		}
+	} else if dirHint != "" && out.Title != "" && !hanRe.MatchString(out.Title) {
+		// When the file only has the English title (e.g. "这个杀手不太冷.Leon.1994.../Leon.1994.mkv")
+		// while its parent folder carries the matching bilingual CJK title, prefer the CJK title
+		// and retain the English title as fallback.
+		dirTitle, dirAlt, dirInfo := parsePTTWithCJK(preprocessName(dirHint))
+		if hanRe.MatchString(dirTitle) && dirAlt != "" {
+			sameYear := out.Year == 0 || dirInfo.Year == 0 || out.Year == dirInfo.Year
+			altLower := strings.ToLower(dirAlt)
+			outLower := strings.ToLower(out.Title)
+			if strings.EqualFold(dirAlt, out.Title) || (sameYear && out.Year > 0 && dirInfo.Year > 0 && (strings.Contains(altLower, outLower) || strings.Contains(outLower, altLower))) {
+				out.AltTitle = out.Title
+				out.Title = dirTitle
+				if out.Year == 0 && dirInfo.Year > 0 {
+					out.Year = dirInfo.Year
+				}
+			}
+		}
 	}
 
 	// For movies in a named folder (e.g. "Inception (2010)/movie.mkv"), fallback to folder name if title looks generic.

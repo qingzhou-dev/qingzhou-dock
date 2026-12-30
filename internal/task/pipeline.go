@@ -1380,6 +1380,36 @@ func codeMatchesNormalized(qLower, tLower, origLower string) bool {
 	return strings.Contains(tNorm, qNorm) || strings.Contains(origNorm, qNorm)
 }
 
+func containsQueryWord(haystack, needle string) bool {
+	if needle == "" {
+		return false
+	}
+	// CJK titles do not use space-separated word boundaries.
+	for _, r := range needle {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return strings.Contains(haystack, needle)
+		}
+	}
+	isWordChar := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+	}
+	start := 0
+	for {
+		idx := strings.Index(haystack[start:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(needle)
+		leftOK := pos == 0 || !isWordChar(haystack[pos-1])
+		rightOK := end == len(haystack) || !isWordChar(haystack[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+}
+
 func pickBestSearchResult(results []scraper.SearchResult, query string, year int, isCatalogCode bool) *scraper.SearchResult {
 	if len(results) == 0 {
 		return nil
@@ -1396,7 +1426,7 @@ func pickBestSearchResult(results []scraper.SearchResult, query string, year int
 			score += 50
 		} else if isCatalogCode && codeMatchesNormalized(qLower, tLower, origLower) {
 			score += 45
-		} else if strings.Contains(tLower, qLower) || strings.Contains(origLower, qLower) {
+		} else if containsQueryWord(tLower, qLower) || containsQueryWord(origLower, qLower) {
 			score += 20
 		}
 		if year > 0 && r.Year > 0 {

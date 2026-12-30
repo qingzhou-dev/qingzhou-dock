@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -605,6 +606,22 @@ func TestMixedLibraryScanAndScrapeBilingualTVAndMovie(t *testing.T) {
 	series, _, err := store.ListMediaItems(ctx, repository.ItemFilter{LibraryID: lib.ID, ItemTypes: []model.ItemType{model.ItemSeries}})
 	if err != nil || len(series) != 1 || series[0].Title != "走马上任" || series[0].TMDBID == nil || *series[0].TMDBID != 9001 {
 		t.Fatalf("unexpected series in mixed library: %+v (%v)", series, err)
+	}
+}
+
+func TestPickBestSearchResultWordBoundary(t *testing.T) {
+	results := []scraper.SearchResult{
+		{TMDBID: 890770, Title: "伦纳德·马尔廷精选加拿大国家电影局动画集", OriginalTitle: "Leonard Maltin's Animation Favorites from the Film Board of Canada", Year: 1994},
+		{TMDBID: 101, Title: "这个杀手不太冷", OriginalTitle: "Léon: The Professional", Year: 1994},
+	}
+	if containsQueryWord(strings.ToLower(results[0].OriginalTitle), "leon") {
+		t.Fatalf("expected 'leon' not to match word prefix in %q", results[0].OriginalTitle)
+	}
+	if !containsQueryWord("the professional leon", "leon") {
+		t.Fatalf("expected 'leon' to match standalone word")
+	}
+	if !containsQueryWord("流浪地球2：太空电梯", "流浪地球") {
+		t.Fatalf("expected CJK substring match to remain enabled")
 	}
 }
 

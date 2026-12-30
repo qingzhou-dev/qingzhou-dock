@@ -162,4 +162,22 @@ func TestParseMixedLibraryDetection(t *testing.T) {
 	if jav.IsEpisodic() || jav.Code != "ABP-123" || jav.Title != "ABP-123" {
 		t.Fatalf("expected catalog code movie in mixed lib, got %+v", jav)
 	}
+
+	// File has only English title while parent folder has matching bilingual CJK title.
+	leon := Parse(model.MediaTypeMixed, "这个杀手不太冷.Leon.1994.Extended.Remastered.BluRay.1080p.x265.10bit.2Audio.MNHD-FRDS/Leon.1994.Extended.Remastered.BluRay.1080p.x265.10bit.2Audio.MNHD-FRDS.mkv")
+	if leon.IsEpisodic() || leon.Title != "这个杀手不太冷" || leon.AltTitle != "Leon" || leon.Year != 1994 {
+		t.Fatalf("expected CJK title promoted from bilingual folder for Leon, got %+v", leon)
+	}
+
+	// TV file has only English title while parent folder has matching bilingual CJK title.
+	tvEnFile := Parse(model.MediaTypeMixed, "走马上任.Let's.Go.2026.S01.2160p.WEB-DL/Let's.Go.2026.S01E01.2160p.WEB-DL.mkv")
+	if !tvEnFile.IsEpisodic() || tvEnFile.Title != "走马上任" || tvEnFile.AltTitle != "Let's Go" || tvEnFile.Year != 2026 {
+		t.Fatalf("expected CJK title promoted from bilingual folder for TV, got %+v", tvEnFile)
+	}
+
+	// Generic Chinese category folder must NOT override the movie's English title.
+	catFolder := Parse(model.MediaTypeMixed, "电影/Inception.2010.2160p.mkv")
+	if catFolder.Title != "Inception" || catFolder.AltTitle != "" || catFolder.Year != 2010 {
+		t.Fatalf("expected generic folder ignored, got %+v", catFolder)
+	}
 }
